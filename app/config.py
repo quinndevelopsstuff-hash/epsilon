@@ -79,7 +79,7 @@ class Economy:
     catchup_cap_seconds: float = 8 * 3600.0
     # Stage 2 (Phase 3).
     stage2_upgrades: tuple[Upgrade, ...] = ()
-    slots_seats: int = 2              # at most this many agents on slots at once
+    slots_seats: int = 1              # at most this many agents on slots once Stage 2 opens
     slots_max_bet_cents: int = 300    # a slots bet never exceeds the Stage 1 maximum
     bet2_base_cents: int = 300        # blackjack bet unit = base + step * Bet size II level
     bet2_step_cents: int = 25

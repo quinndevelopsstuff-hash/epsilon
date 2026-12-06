@@ -54,8 +54,9 @@ def test_no_allowed_setting_reaches_the_house_edge_target():
 
 def test_q_agent_learns_from_an_empty_table():
     """Reference only (game agents start from the pretrained table): from scratch, with the 0.0005 alpha
-    floor, about 160,000-200,000 hands to 90% agreement (DESIGN.md); half the seeds get there in 300,000."""
-    runs = learning_runs(RULES, levels=((4, 4),), seeds=4, hands=300_000, every=10_000)
+    floor and no count (RAM and GPU no longer change how play is learned), 120,000-160,000 hands to 90%
+    agreement; half the seeds get there in 300,000."""
+    runs = learning_runs(RULES, levels=((0, 0),), seeds=4, hands=300_000, every=10_000)
     reached = [r.hands_to_agreement() for r in runs]
     assert sum(h is not None for h in reached) >= 2, reached
     assert np.median([r.agreement[-1] for r in runs]) >= 0.88
@@ -63,8 +64,10 @@ def test_q_agent_learns_from_an_empty_table():
 
 
 def test_bet_table_learns_big_bets_at_high_counts():
-    """With play fixed at basic strategy, the bet table settles on >= 4x at true counts 3 and 4+."""
-    runs = learning_runs(RULES, levels=((4, 4),), seeds=4, hands=1_000_000, every=20_000, basic_play=True)
+    """With play fixed at basic strategy and GPU 4 practice hands, the bet table settles on big bets at
+    true counts 3 and 4+ within 100,000 hands (most seeds within 20,000), at the game's exploration floor."""
+    runs = learning_runs(RULES, levels=((4, 4),), seeds=4, hands=200_000, every=20_000, basic_play=True,
+                         floor=RULES.epsilon_min)
     reached = [r.hands_to_big_bets() for r in runs]
     assert sum(h is not None for h in reached) >= 3, reached
     assert all(r.big_bets[-1] for r in runs if r.hands_to_big_bets() is not None)

@@ -125,9 +125,16 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
         conn.execute(f"ALTER TABLE players ADD COLUMN {column}")
 
 
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """One slots seat in Stage 2: a one-time notice for the player when an agent is moved off slots.
+    (The move itself runs at startup, game.enforce_slots_limit_all, because it needs the game config.)"""
+    conn.execute("ALTER TABLE players ADD COLUMN notice TEXT")
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
     3: _migrate_v3,
+    4: _migrate_v4,
 }
 LATEST_VERSION = max(MIGRATIONS)
 

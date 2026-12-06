@@ -14,6 +14,10 @@
   </div>
   <button type="button" id="welcome-close" class="secondary">Dismiss</button>
 </section>
+<section class="card notice" id="notice" hidden role="status">
+  <p id="notice-text"></p>
+  <button type="button" id="notice-close" class="secondary">OK</button>
+</section>
 
 <section class="card cleared" id="cleared2" {% if not stage2.cleared %}hidden{% endif %}>
   <h2>Stage 2 cleared!</h2>
@@ -53,7 +57,7 @@
     <h2>Exploration floor</h2>
     <output id="explore-value" for="explore">0.05</output>
   </div>
-  <p class="muted small">The lowest epsilon your slots agents decay to: how often they keep trying a random machine. Lower earns more once they've found the best machine; higher keeps them curious. Blackjack agents have their own floor (0.02).</p>
+  <p class="muted small">The lowest epsilon your slots agents decay to: how often they keep trying a random machine. Lower earns more once they've found the best machine; higher keeps them curious. Blackjack agents have their own floor (0.002).</p>
   <input type="range" id="explore" min="0.01" max="0.30" step="0.01" value="0.05" aria-label="Exploration floor">
   <p class="muted small" id="explore-msg" aria-live="polite"></p>
 </section>
@@ -88,8 +92,9 @@
       <div class="bet-panel" hidden>
         <h3>Bet table</h3>
         <p class="muted small bj-count"></p>
+        <p class="muted small bj-practice"></p>
         <table class="bet-table">
-          <thead><tr><th>True count</th><th class="num">Bets</th><th class="num">Result per bet</th><th class="num">Hands</th></tr></thead>
+          <thead><tr><th>True count</th><th class="num">Bets</th><th class="num">Result per bet</th><th class="num">Hands (incl. practice)</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>

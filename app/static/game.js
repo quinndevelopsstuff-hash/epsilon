@@ -181,6 +181,10 @@
     view.node.querySelector(".bj-count").textContent = c ?
       "Running count " + (c.running > 0 ? "+" : "") + c.running + " · true count " + (c.true > 0 ? "+" : "") + c.true +
       " · " + c.decks_left + " decks left in the shoe" : "The count appears once it has played a hand.";
+    view.node.querySelector(".bj-practice").textContent = "Bets 1× or up to " + bj.spread + "× (RAM). " +
+      (bj.practice_per_hand ? bj.practice_per_hand + " free practice hands after every real hand (GPU) train the " +
+        "estimates: " + bj.practice.toLocaleString() + " so far." : "GPU adds free practice hands that train the estimates.") +
+      " Sits out (no bet) where the estimate is 0 or below: " + bj.watched.toLocaleString() + " hands so far.";
     const body = view.betBody;
     if (body.rows.length !== bj.bet_table.length) {
       body.textContent = "";
@@ -189,7 +193,7 @@
     bj.bet_table.forEach((b, i) => {
       const cells = body.rows[i].cells;
       cells[0].textContent = b.bucket;
-      cells[1].textContent = b.multiplier + "×"; cells[1].className = "num" + (b.multiplier > 1 ? " big" : "");
+      cells[1].textContent = b.multiplier ? b.multiplier + "×" : "sit out"; cells[1].className = "num" + (b.multiplier > 1 ? " big" : "");
       cells[2].textContent = b.hands ? (b.estimate > 0 ? "+" : "") + (b.estimate * 100).toFixed(1) + "%" : "–";
       cells[2].className = "num " + (b.hands ? (b.estimate > 0 ? "pos" : "neg") : "muted");
       cells[3].textContent = b.hands.toLocaleString(); cells[3].className = "num muted";
@@ -393,6 +397,13 @@
   }
   $("welcome-close").addEventListener("click", () => { $("welcome").hidden = true; });
 
+  // ---------- one-time notices (e.g. an agent moved off slots when Stage 2 opened) ----------
+  function showNotice(text) {
+    $("notice-text").textContent = text;
+    $("notice").hidden = false;
+  }
+  $("notice-close").addEventListener("click", () => { $("notice").hidden = true; });
+
   // ---------- stats + status ----------
   function render(s) {
     state = s;
@@ -403,6 +414,7 @@
     $("sps").textContent = (+(s.spins_per_second + s.hands_per_second).toFixed(2)).toString();
     $("playtime").textContent = mmss(s.active_seconds);
     if (s.welcome) showWelcome(s.welcome);
+    if (s.notice) showNotice(s.notice);
     $("cleared").hidden = !s.stage1.cleared || s.stage2.cleared;
     if (s.stage1.cleared) $("cleared-time").textContent = mmss(s.stage1.seconds);
     $("cleared2").hidden = !s.stage2.cleared;

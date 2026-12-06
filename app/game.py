@@ -224,7 +224,7 @@ def catch_up_player(p: PlayerState, cfg: GameConfig, seconds: float) -> TickOutc
 class MemoryCache:
     """Blackjack memories kept in memory between ticks (one gunicorn worker), keyed by agents.id.
 
-    The replay buffer and the shoe exist only here. The learned tables are written to SQLite every
+    The shoes (real and practice) exist only here. The learned tables are written to SQLite every
     `flush_every` ticks rather than every tick, to spare the SD card; a crash loses at most that
     much learning. Anything that rewrites a memory row (Retrain) must drop() it under game_lock.
     """
@@ -289,6 +289,54 @@ def set_seat_game(conn: sqlite3.Connection, player_id: int, slot: int, game: str
     if game != "idle":
         ensure_memory(conn, player_id, slot, game, cfg)
     conn.execute("UPDATE seats SET game = ? WHERE player_id = ? AND slot = ?", (game, player_id, slot))
+
+
+def enforce_slots_limit(conn: sqlite3.Connection, player_id: int, cfg: GameConfig, levels: Levels) -> list[int]:
+    """Once Stage 2 is open, at most econ.slots_seats agents play slots. Extra slots agents (highest seat
+    first) move to blackjack, or wait for the table, and the player gets a notice. Returns the moved seats.
+    The caller holds game_lock and an open transaction."""
+    from .shop import blackjack_unlocked, stage1_cleared
+    if not stage1_cleared(cfg.econ, levels):
+        return []
+    on_slots = [slot for slot, game in load_seats(conn, player_id).items() if game == "slots"]
+    moved = on_slots[cfg.econ.slots_seats:]
+    if not moved:
+        return []
+    table = blackjack_unlocked(levels)
+    for slot in moved:
+        set_seat_game(conn, player_id, slot, "blackjack" if table else "idle", cfg)
+    names = " and ".join(f"Agent {slot + 1}" for slot in moved)
+    seats = cfg.econ.slots_seats
+    where = "to blackjack" if table else "to blackjack; it waits until you buy the Blackjack table"
+    notice = (f"Stage 2 is open: slots now have {seats} seat{'s' if seats != 1 else ''}, "
+              f"so {names} moved {where}.")
+    conn.execute("UPDATE players SET notice = ? WHERE id = ?", (notice, player_id))
+    return moved
+
+
+def enforce_slots_limit_all(conn: sqlite3.Connection, cfg: GameConfig) -> int:
+    """At startup: apply the slots limit to players already in Stage 2 (e.g. after upgrading). Returns moves."""
+    from .shop import load_levels
+    moved = 0
+    with game_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for (pid,) in conn.execute("SELECT id FROM players").fetchall():
+                moved += len(enforce_slots_limit(conn, pid, cfg, load_levels(conn, pid)))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return moved
+
+
+def take_notice(conn: sqlite3.Connection, player_id: int) -> str | None:
+    """The player's pending notice, cleared once read."""
+    row = conn.execute("SELECT notice FROM players WHERE id = ?", (player_id,)).fetchone()
+    if row is None or not row["notice"]:
+        return None
+    conn.execute("UPDATE players SET notice = NULL WHERE id = ?", (player_id,))
+    return row["notice"]
 
 
 class SeatError(Exception):

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from functools import lru_cache
 from dataclasses import dataclass
 
 from .config import Economy, GameConfig
@@ -90,6 +91,13 @@ def stage2_cleared(econ: Economy, levels: Levels) -> bool:
     return bool(econ.stage2_upgrades) and all(levels.get(u.name, 0) >= u.max_level for u in econ.stage2_upgrades)
 
 
+@lru_cache(maxsize=1)
+def _bj_rules():
+    """The shipped blackjack settings, for the shop's effect texts."""
+    from .blackjack import load_rules
+    return load_rules()
+
+
 def effect_text(econ: Economy, name: str, level: int) -> str:
     lv = {name: level}
     if name == "power":
@@ -109,10 +117,13 @@ def effect_text(econ: Economy, name: str, level: int) -> str:
         gpu = min(econ.gpu_cap_over_power2 + level, econ.upgrade("gpu").max_level)
         return f"GPU can reach {gpu}, Farm slots {min(level, econ.upgrade('farm').max_level)}"
     if name == "ram":
-        replay = 500 + 1000 * level
-        return f"Replay buffer {replay:,}" + (", card counting" if level >= 3 else "")
+        bj = _bj_rules()
+        if level < bj.bet_unlock_ram:
+            return f"Card counting unlocks at RAM {bj.bet_unlock_ram}" if level else "No card counting"
+        return f"Card counting, bets up to {bj.max_multiplier(level)}x"
     if name == "gpu":
-        return f"{1 + level} replay update{'s' if level else ''} per hand"
+        n = _bj_rules().practice_hands(level)
+        return f"{n} practice hands per real hand" if level else "No practice hands"
     if name == "farm":
         return f"{2 + level} agents"
     if name == "bet2":
@@ -212,7 +223,8 @@ def check_assign(econ: Economy, levels: Levels, seats: dict[int, str], slot: int
     if game == "blackjack" and not blackjack_unlocked(levels):
         return Check(False, None, "requires", "Buy the Blackjack table first")
     if game == "slots" and sum(1 for s, g in seats.items() if g == "slots" and s != slot) >= econ.slots_seats:
-        return Check(False, None, "slots_full", f"Slots are full ({econ.slots_seats} seats)")
+        n = econ.slots_seats
+        return Check(False, None, "slots_full", f"Slots are full ({n} seat{'s' if n != 1 else ''})")
     return Check(True, None)
 
 
@@ -231,7 +243,8 @@ def load_levels(conn: sqlite3.Connection, player_id: int) -> Levels:
 
 def buy(conn: sqlite3.Connection, player_id: int, name: str, cfg: GameConfig) -> Levels:
     """Buy the next level of an upgrade in one transaction. Raises PurchaseError with the reason."""
-    from .game import create_player_agent, game_lock, load_seats, set_seat_game  # avoid an import cycle
+    from .game import (create_player_agent, enforce_slots_limit, game_lock, load_seats,  # avoid an import cycle
+                       set_seat_game)
 
     econ = cfg.econ
     econ.upgrade(name)  # KeyError for unknown names
@@ -273,6 +286,7 @@ def buy(conn: sqlite3.Connection, player_id: int, name: str, cfg: GameConfig) ->
                              (cfg.epsilon_min, player_id))
             if stage1_cleared(econ, levels) and row["stage1_seconds"] is None:
                 conn.execute("UPDATE players SET stage1_seconds = active_seconds WHERE id = ?", (player_id,))
+                enforce_slots_limit(conn, player_id, cfg, levels)   # Stage 2 opens: one slots seat
             if stage2_cleared(econ, levels) and row["stage2_seconds"] is None:
                 conn.execute("UPDATE players SET stage2_seconds = active_seconds WHERE id = ?", (player_id,))
             conn.execute("COMMIT")

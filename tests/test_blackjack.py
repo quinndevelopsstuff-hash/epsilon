@@ -29,8 +29,10 @@ def test_rules_file_is_within_the_allowed_ranges():
     assert 4 <= RULES.decks <= 8 and 0.65 <= RULES.penetration <= 0.80
     assert RULES.blackjack_pays == 1.5 and not RULES.double_after_hit  # fixed rules
     assert 0.5 <= RULES.hands_per_spin <= 1.0
-    assert max(RULES.bet_multipliers) <= 12 and RULES.bet_unlock_ram == 3
-    assert RULES.replay_capacity(0) == 500 and RULES.replay_capacity(8) == 8500
+    assert max(RULES.ram_spread) <= 12 and RULES.bet_unlock_ram == 3
+    # RAM: the count at 3, then the bet spread grows to 12x at RAM 8; GPU: practice hands
+    assert [RULES.max_multiplier(r) for r in range(9)] == [1, 1, 1, 2, 4, 6, 8, 10, 12]
+    assert RULES.practice_hands(0) == 0 and RULES.practice_hands(8) == 8 * RULES.practice_per_gpu
 
 
 def test_shoe_composition_and_reshuffle():
@@ -132,21 +134,38 @@ def test_alpha_reaches_its_floor():
     assert agent.alpha(1) == RULES.alpha_start
 
 
-@pytest.mark.parametrize("ram,gpu", [(0, 0), (4, 2), (8, 8)])
-def test_replay_buffer_and_updates_per_hand(ram, gpu):
-    agent = BlackjackAgent(rules=RULES, seed=3)
-    calls = {"real": 0, "replay": 0}
+@pytest.mark.parametrize("ram,gpu", [(0, 8), (2, 8), (3, 0), (3, 4), (8, 8)])
+def test_practice_hands_train_only_the_bet_table(ram, gpu):
+    """GPU: practice_per_gpu x GPU free hands after every real hand, once the count is unlocked (RAM 3).
+    No cash, no real shoe, no play-table updates."""
+    agent = BlackjackAgent.new(RULES, seed=3)
+    calls = {"learn": 0}
     real_learn = agent.learn
 
     def counting_learn(*args):
-        calls["real" if len(args) == 4 else "replay"] += 1
+        calls["learn"] += 1
         real_learn(*args)
     agent.learn = counting_learn
-    hands = 3000
-    agent.play(10**9, hands, 100, 100, ram, gpu)
-    assert len(agent.replay) == min(RULES.replay_capacity(ram), calls["real"])
-    # once the buffer has something in it, every hand runs (1 + GPU) x batch replay updates
-    assert calls["replay"] == pytest.approx((1 + gpu) * RULES.replay_batch * hands, abs=(1 + gpu) * RULES.replay_batch * 2)
+    hands = 300
+    res = agent.play(10**9, hands, 100, 100, ram, gpu)
+    counting = ram >= 3
+    assert agent.practice == (hands * RULES.practice_hands(gpu) if counting else 0)
+    assert res.hands + res.watched == hands                       # every real hand was dealt from the real shoe
+    assert calls["learn"] <= 6 * res.hands                         # play table: real decisions only
+    if counting:
+        assert sum(agent.bet_counts) == hands + agent.practice     # each real, watched or practice hand is a sample
+        assert agent.practice_shoe is not agent.shoe
+    else:
+        assert sum(agent.bet_counts) == 0 and agent.practice_shoe is None
+
+
+def test_practice_hands_cost_nothing_and_leave_the_real_shoe_alone():
+    a, b = BlackjackAgent.new(RULES, seed=9), BlackjackAgent.new(RULES, seed=9)
+    a.play(10**9, 1, 100, 100, 3, 0)
+    b.play(10**9, 1, 100, 100, 3, 8)
+    assert a.shoe.pos == b.shoe.pos and b.practice == RULES.practice_hands(8)
+    b.practise(500)
+    assert b.shoe.pos == a.shoe.pos                                # real shoe untouched by practice
 
 
 def test_bet_table_locked_below_ram_3():
@@ -158,14 +177,17 @@ def test_bet_table_locked_below_ram_3():
     assert res.wagered_cents <= 500 * 2 * 300        # never more than one unit (doubled at most)
     res = agent.play(10**9, 500, 300, 100, ram=3)
     assert sum(agent.bet_counts) == 7 * 10**6 + 500
-    assert res.wagered_cents > 500 * 2 * 300         # now it bets 8 units
+    assert res.wagered_cents > 500 * 1.5 * 300       # now it bets 2 units (RAM 3's spread)
+    res = agent.play(10**9, 500, 300, 100, ram=8)
+    assert res.wagered_cents > 500 * 10 * 300        # and 12 units at RAM 8
 
 
 def test_bet_table_estimate_and_choice():
     agent = BlackjackAgent(rules=RULES, seed=1)
     assert agent.greedy_multiplier(5) == 1               # cautious prior: starts at 1x
     agent.bet_counts[5], agent.bet_values[5] = 10_000, 0.012
-    assert agent.bet_estimate(5) > 0 and agent.greedy_multiplier(5) == max(RULES.bet_multipliers)
+    assert agent.bet_estimate(5) > 0 and agent.greedy_multiplier(5) == max(RULES.ram_spread)
+    assert agent.greedy_multiplier(5, cap=4) == 4         # RAM sets the largest bet
     agent.bet_counts[1], agent.bet_values[1] = 10_000, -0.02
     assert agent.greedy_multiplier(1) == 1
     agent.bet_counts[6], agent.bet_values[6] = 5, 0.4    # a few lucky hands aren't enough
@@ -173,21 +195,23 @@ def test_bet_table_estimate_and_choice():
 
 
 def test_bet_is_clipped_to_cash():
-    agent = BlackjackAgent(rules=RULES, seed=2)
+    agent = BlackjackAgent(rules=replace(RULES, bet_cash_share=0.0), seed=2)
     agent.bet_values, agent.bet_counts = [1.0] * 7, [10**6] * 7
-    res = agent.play(700, 1, 300, 100, ram=3)            # 8 x $3 = $24, but only $7 in cash
+    res = agent.play(700, 1, 300, 100, ram=8)            # 12 x $3 = $36, but only $7 in cash
     assert res.hands == 1 and res.wagered_cents == 700   # can't double with $7 behind a $7 bet
     assert agent.play(99, 5, 300, 100, ram=0).hands == 0  # below the table minimum
 
 
 def test_state_round_trip_keeps_learning():
     agent = BlackjackAgent(rules=RULES, seed=4)
-    agent.play(10**9, 2000, 100, 100, 3, 1)
+    res = agent.play(10**9, 2000, 100, 100, 2, 1)       # no count yet: plays every hand
+    agent.play(10**9, 200, 100, 100, 3, 1)               # with the count: practice hands (it may sit out)
     clone = BlackjackAgent.from_state(agent.to_state(), rules=RULES)
     assert clone.q == pytest.approx(agent.q, abs=1e-5) and clone.visits == agent.visits
-    assert clone.hands == agent.hands == 2000 and clone.epsilon == agent.epsilon
+    assert clone.hands == agent.hands >= res.hands == 2000 and clone.epsilon == agent.epsilon
     assert clone.bet_counts == agent.bet_counts
-    assert clone.replay == [] and clone.shoe is None     # in memory only
+    assert clone.practice == agent.practice > 0
+    assert clone.shoe is None and clone.practice_shoe is None     # shoes are in memory only
 
 
 def test_agreement_is_one_for_basic_strategy_and_lower_for_a_bad_table():
@@ -210,3 +234,25 @@ def test_agent_learns_and_never_reads_the_chart(monkeypatch):
     before = agent.agreement()
     agent.play(10**9, 20_000, 100, 100, 0, 0)
     assert agent.agreement() > before + 0.15
+
+
+def test_big_bets_never_exceed_a_share_of_cash():
+    """A bet above 1x is at most bet_cash_share of cash (5%); 1x is always allowed."""
+    agent = BlackjackAgent(rules=RULES, seed=4)
+    agent.bet_values, agent.bet_counts = [1.0] * 7, [10**6] * 7
+    res = agent.play(20_000, 200, 300, 100, ram=8)            # $200: 5% = $10 -> at most 3 units of $3
+    assert max(r for r in [res.wagered_cents]) <= 200 * 2 * 3 * 300
+    rich = agent.play(10**9, 200, 300, 100, ram=8)
+    assert rich.wagered_cents >= 200 * 12 * 300
+
+
+def test_sits_out_where_the_count_says_the_player_loses():
+    agent = BlackjackAgent(rules=RULES, seed=5)
+    agent.bet_counts = [10**6] * 7
+    agent.bet_values = [-0.02, -0.01, -0.005, -0.001, 0.005, 0.01, 0.01]
+    pos = agent.shoe
+    res = agent.play(10**9, 2000, 300, 100, ram=3)
+    assert res.watched > 0 and res.hands > 0 and res.hands + res.watched == 2000
+    # without the count (RAM < 3) it plays every hand
+    res = agent.play(10**9, 500, 300, 100, ram=2)
+    assert res.watched == 0 and res.hands == 500

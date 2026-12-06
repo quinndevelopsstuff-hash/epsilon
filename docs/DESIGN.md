@@ -298,7 +298,7 @@ The reserve is now 50 bets and the tick rate 1.15 a second. Resets still happen 
 
 ### Built in Phase 3
 
-- *(Changed in the follow-up below: new agents start from a pretrained play table, with their own epsilon 0.10 / floor 0.02, alpha floor 0.0005 and a 1,000-hand bet prior.)*
+- *(Changed in the follow-ups below: new agents start from a pretrained play table, with their own epsilon (now 0.10 / floor 0.002), alpha floor 0.0005 and a 1,000-hand bet prior; replay was replaced by GPU practice hands, RAM sets the bet spread, slots have 1 seat.)*
 - **Blackjack** (`app/blackjack.py`, rules in `app/blackjack.json`): 4 decks, reshuffle at 80% penetration, dealer stands on soft 17, blackjack pays 3:2, dealer peeks, double on the first two cards only, no splits, surrender or insurance. A hand that reaches 21 stands by itself. NumPy RNG, Hi-Lo running count kept by the shoe, true count = running count / decks left, truncated toward zero.
 - **Q-learning agent** (`BlackjackAgent`, kind `q_blackjack`). Play table: 18 totals (4-21) x 10 upcards (2-11) x soft flag, actions hit/stand/double, reward = profit per bet, update `Q += alpha * (r + max Q(s') - Q)` with no discount (double is not a next action). Epsilon-greedy with the same schedule and floor slider as slots. The agent never reads the basic-strategy chart; a test replaces the chart with a failure and trains the agent.
   - **Alpha schedule:** per (state, action), `alpha = alpha_start / (1 + alpha_decay x visits)`, starting at 0.10 and floored at 0.002. A single global decay (the brief's first suggestion, floor 0.01) plateaued around 82% agreement: rare actions got too few updates before alpha had decayed, and replay at a high alpha locked in bad early estimates.
@@ -555,6 +555,87 @@ With 1 slots seat, slots alone take 129.8 minutes, so blackjack is necessary; wi
 
 Every oracle run still resets at least once (8x bets on a small bankroll), so a Reset cost from Phase 2 is still open.
 
+### Follow-up: one slots seat, GPU practice hands, RAM spread, cautious bets (Dec 6, 2026)
+
+Three changes asked for by the owner, plus one owner decision made along the way (cautious betting, below).
+
+**1. One slots seat from Stage 2.** `slots_seats` is 1. When the last Stage 1 upgrade is bought, any agent beyond the first on slots moves to blackjack, or waits (idle) if the table isn't owned yet; its slots memory is kept. The player gets a one-time notice ("Stage 2 is open: slots now have 1 seat, so Agent 2 moved to blackjack[; it waits until you buy the Blackjack table]"), stored in `players.notice` (schema v4) and shown once by `/api/state`. The same rule runs on startup for accounts saved by an older version.
+
+**2. GPU practice hands replace replay.** Replay re-used old hands, which tells a tabular Q-learner nothing new, and the play table is pretrained anyway. Now, with counting (RAM 3+), each GPU level runs `practice_per_gpu` (10) free practice hands after every real hand. They are dealt from the agent's own practice shoe (no cash, the real shoe is untouched), played with the agent's play table at its exploration floor, and update only the bet table's per-count estimates. Bet table from a pretrained start, real hands until it bets big at true counts 3 and 4+ (`python -m app.blackjack_balance`, 20 seeds, RAM 8):
+
+| GPU | Practice hands per real hand | Real hands to big bets at TC 3 and 4+ |
+| --- | --- | --- |
+| 0 | 0 | never (1 of 20 seeds within 30,000) |
+| 4 | 40 | 16,500 (18 of 20) |
+| 8 | 80 | 8,500 (17 of 20) |
+
+Before, the bet table needed about 510,000 real hands (Step 3 above); an agent plays a few thousand in Stage 2. GPU no longer changes how play is learned (the diagnosis table is the same at GPU 0, 4 and 8: greedy -0.91%, live -1.02% after 10,000 hands).
+
+**3. RAM 4-8: the bet spread.** RAM 3 still unlocks the count. Proposed job for RAM 4-8: they set the largest bet, 2x at RAM 3, then 4x, 6x, 8x, 10x and 12x at RAM 8 (`ram_spread`). Measured with the pacing bot, RAM 4-8 bought but without effect (`--bj ram_effect_cap=3`) and GPU without effect (`--bj practice_per_gpu=0`):
+
+| 100 seeds, shipped (cautious) settings | Stage 2 median (p10-p90) | vs shipped | Resets | Blackjack profit |
+| --- | --- | --- | --- | --- |
+| Shipped | 127.3 (108.2-144.7) | | 25% | +$167 |
+| RAM 4-8 without effect (spread stays 2x) | 128.9 (114.5-144.2) | 1.01x | 17% | -$37 |
+| GPU without effect (no practice hands) | 132.5 (114.0-148.6) | 1.04x | 12% | -$449 |
+| RAM and GPU both without effect (no count) | 159.3 (139.3-178.2) | 1.25x | 99% | -$6,522 |
+
+With fast bets (16 seeds, before the cautious decision) the same checks gave 160.3 minutes for RAM 4-8 without effect and 99.6 for GPU off, against 71.7: there the spread and practice hands drove the pace. **With cautious bets RAM 4-8 and GPU are worth only 1-4% each**: the 5% cash cap usually limits the bet below the spread, and sitting out (from RAM 3) is what protects the bankroll. The count from RAM 3 is what makes RAM/GPU pass the 10% test.
+
+**4. Edges, exact, and the rule sweep.** `python -m app.blackjack_balance` (2,000,000 hands): house edge **-0.915%** of the amount bet (+-0.08%; target -0.8% to -0.3%), counting edge with the reference 1/2/4/8x Hi-Lo spread **-0.009%** of the amount wagered (target +0.3% to +1.5%). Both MISS. `--sweep` measures every allowed setting (4, 5, 6, 7, 8 decks x 65/70/75/80% penetration x soft 17), 4,000,000 hands each:
+
+| Setting | House edge | Counting edge |
+| --- | --- | --- |
+| 4 decks, 80%, stands soft 17 (shipped, best on both) | -0.894% | +0.021% |
+| 4 decks, 75%, stands | -0.921% | -0.137% |
+| 5 decks, 80%, stands | -0.950% | -0.084% |
+| 6 decks, 80%, stands | -1.021% | -0.183% |
+| 8 decks, 80%, stands | -0.960% | -0.352% |
+| 4 decks, 80%, hits soft 17 | -1.094% | -0.122% |
+| 8 decks, 65%, hits soft 17 (worst) | -1.191% | -0.807% |
+
+**No allowed setting reaches either range**, so the rules are unchanged (already the best). The house edge is stuck near -0.9% because there are no splits, no surrender and doubles only on two cards; reaching -0.8% to -0.3% needs one of those back (double after a hit was measured below). The counting edge follows: the count only makes money at TC 2+ (+0.65%, +1.56%, +1.14% at TC 2, 3, 4+), which is 19% of hands.
+
+#### Pacing with fast bets (the first attempt)
+
+With the new mechanics at the old values (0.5 hands per spin, Bet size II step 25 cents) Stage 2 took 134-151 minutes on 16 seeds, because one slots seat earns half as much and blackjack can't make it up. Re-tuning the allowed values (1.0 hands per spin, step 100 cents, blackjack epsilon floor 0.002, cheapest-first order) brought the median to **71.7 minutes**, but **every run reset** (median 138 resets). That was mostly reset farming: full spreads on a small bankroll, then a free $100 that is bet on one hand. A spread of 1 unit at small cash and a 50-bet buffer (bot strategy) helped little; every variant that kept the pace kept the resets (step 50: 82.5 min, 100% reset; lower spread: 113 min, 100%).
+
+#### Owner decision: cautious betting
+
+Offered the choice between the fast setup (meets the pace, every run resets) and cautious betting (about half of runs reset, RAM and GPU matter, pace misses), the owner chose **cautious betting**. Two new blackjack settings, `sit_out` and `bet_cash_share`:
+
+- **Sit out:** with the count, an agent doesn't bet where its estimate for the current count is 0 or below. It watches the hand (played with its best moves, no cash changes hands) and records the outcome in the bet table, so estimates keep improving. The card shows "sit out" in those rows and the number of hands sat out.
+- **5% of cash:** a bet above 1x is never more than 5% of cash, rounded down to whole units.
+
+Order search (16 seeds, cautious settings): farm last 125.5 (12% reset), retrain first + farm last 131.3 (38%), cheapest first 132.4 (50%), others 130-140 (56-100%). Shipped default order: **farm last**.
+
+#### Before and after (100 seeds)
+
+| | Before (2 seats, replay) | After (1 seat, practice, cautious) | Target |
+| --- | --- | --- | --- |
+| Stage 1 median (p10-p90) | 39.9 (33.9-48.4) | 39.9 (33.9-48.4) | unchanged |
+| Stage 2 median (p10-p90) | 66.1 (63.2-70.5) | **127.3 (108.2-144.7)** | 72-88 (60-105): **MISS** |
+| Runs that reset in Stage 2 | 7% | **25%** (max 8 resets) | at most half: **PASS** |
+| RAM/GPU bought, no effect | 66.3 (1.00x) | **159.3 (1.25x)**, 99% reset | >= 1.1x slower: **PASS** |
+| Slots only (necessity) | 64.5 (0.98x) | 129.7 (1.02x) | >= 1.5x: MISS |
+| Blackjack profit in Stage 2, median | -$615 | **+$167** | |
+| Agreement 40 min into Stage 2 | not in that report | 98.3% (median 4,439 hands) | >= 80% |
+
+The values shipped (`app/blackjack.json`, `app/economy.json`): 1.0 hands per spin, Bet size II step 100 cents (unit $3-$9), blackjack epsilon 0.10 decaying x0.999 per hand to 0.002, spread 2/4/6/8/10/12x, 10 practice hands per GPU level, sit out on, 5% cash share, bet prior -5% worth 1,000 hands. The pretrained table was regenerated for the new play loop (1.2M hands, agreement 98.3%, greedy -0.83%, confirm -1.00%).
+
+Why the pace misses: blackjack at these rules makes at most about +0.6-0.8% of a unit per hand even with ideal 12x bets at TC 2+, so with cautious bets it earns about break-even and Stage 2 runs at the speed of one slots seat (about two hours). Blackjack (with RAM and GPU) mostly matters as protection: without the count, agents lose and 99% of runs reset.
+
+`tests/test_pacing.py`: the reset target and the RAM/GPU target are now normal tests (`test_stage2_resets_in_at_most_half_the_runs`, `test_ram_and_gpu_matter`); the pace target and the necessity check stay strict expected failures.
+
+#### Options for the pace (not done; for the owner)
+
+1. **A rule outside the allowed list.** Double after a hit (measured with a separately pretrained table): fast bets 69.2 minutes (100% reset); cautious 131 (69% reset), so on its own it doesn't fix the pace. Splits or late surrender would add more edge, but aren't built.
+2. **Lower Stage 2 prices** (prices are fixed by the brief). Not measured; since blackjack earns about break-even, the time scales roughly with the price, so 72-88 minutes would need roughly 30-45% off.
+3. **A Reset cost** (open since Phase 2): would let the fast setup ship without reset farming.
+4. **Accept about two hours** for Stage 2 and move the target.
+
 ### Open after Phase 3
 
-- [ ] Decide on the Stage 2 proposals: 1 slots seat, a bet table that can learn within Stage 2 (e.g. GPU practice hands), double after a hit (edges), a Reset cost. Then re-tune Stage 2.
+- [x] 1 slots seat, GPU practice hands, RAM bet spread (follow-up above).
+- [ ] Stage 2 pace: pick one of the options above (rule outside the list, lower prices, Reset cost, or a new target).
+- [ ] The edge targets: not reachable with the allowed rules (sweep above); needs a rule change or new targets.

@@ -6,7 +6,7 @@ from flask import Blueprint, current_app, g, render_template, request
 from .auth import login_required
 from .blackjack import BUCKET_LABELS, BlackjackAgent, basic_grid
 from .game import (AgentSlot, SeatError, assign_game, game_lock, load_players, load_seats, reset_bankroll, retrain,
-                   rolling_return, take_welcome_back)
+                   rolling_return, take_notice, take_welcome_back)
 from .shop import (GAMES, PurchaseError, agent_count, bet_cents, bj_unit_cents, blackjack_unlocked, buy, check_assign,
                    counting_unlocked, effective_floor, exploration_unlocked, retrain_unlocked, set_explore_floor,
                    shop_rows, spins_per_tick, stage1_cleared, stage2_cleared)
@@ -18,8 +18,16 @@ def _blackjack_view(cfg, a: BlackjackAgent, levels: dict) -> dict:
     view = {"agreement": a.agreement(), "grid": a.greedy_grid(), "hands": a.hands, "counting": False}
     if counting_unlocked(cfg, levels):
         view["counting"] = True
+        ram = levels.get("ram", 0)
+        cap = cfg.bj.max_multiplier(ram)
+        view["spread"] = cap
+        view["practice"] = a.practice
+        view["watched"] = a.watched
+        view["practice_per_hand"] = cfg.bj.practice_hands(levels.get("gpu", 0))
         view["bet_table"] = [
-            {"bucket": label, "multiplier": a.greedy_multiplier(i), "estimate": round(a.bet_estimate(i), 4),
+            {"bucket": label,
+             "multiplier": 0 if cfg.bj.sit_out and a.bet_estimate(i) <= 0 else a.greedy_multiplier(i, cap),
+             "estimate": round(a.bet_estimate(i), 4),
              "hands": a.bet_counts[i]}
             for i, label in enumerate(BUCKET_LABELS)
         ]
@@ -66,6 +74,7 @@ def player_state(player_id: int, welcome: dict | None = None) -> dict:
             "SELECT agent_id, spins, rolling_return FROM curve_points WHERE player_id = ? ORDER BY spins", (player_id,)
         ):
             curves.setdefault(r["agent_id"], []).append([r["spins"], round(r["rolling_return"], 4)])
+        notice = take_notice(g.db, player_id)       # shown once, e.g. "slots now have 1 seat"
         by_seat = {m.seat: m for m in p.agents}
         agents = [_seat_view(cfg, slot_no, game, by_seat.get(slot_no), curves, p.levels, seats)
                   for slot_no, game in seats.items()]
@@ -104,6 +113,7 @@ def player_state(player_id: int, welcome: dict | None = None) -> dict:
         "stage1": {"cleared": cleared, "seconds": row["stage1_seconds"]},
         "stage2": {"cleared": stage2_cleared(econ, p.levels), "seconds": row["stage2_seconds"]},
         "welcome": welcome,
+        "notice": notice,
     }
 
 

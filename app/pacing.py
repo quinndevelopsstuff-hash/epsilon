@@ -36,7 +36,7 @@ import numpy as np
 from .blackjack import BlackjackAgent, basic_policy, counting_multiplier
 from .config import GameConfig, load_game_config
 from .game import AgentSlot, PlayerState, advance, new_agent, new_bj_agent
-from .shop import (STAGE2, Levels, agent_count, bet_cents, check_purchase, cost_cents, effective_floor,
+from .shop import (STAGE2, Levels, agent_count, bet_cents, bj_unit_cents, check_purchase, cost_cents, effective_floor,
                    seat_for_new_agent, spins_per_tick, stage1_cleared, stage2_cleared)
 
 MAX_SECONDS = 4 * 3600
@@ -142,7 +142,7 @@ def stage2_orders(cfg: GameConfig) -> dict[str, list[str]]:
     }
 
 
-DEFAULT_ORDER = "retrain first, farm last"
+DEFAULT_ORDER = "farm last"
 
 
 @dataclass
@@ -168,6 +168,7 @@ class RunResult:
     bj_profit_cents: int = 0
     slots_profit_cents: int = 0
     retrains: int = 0
+    stage2_reset_times: list = field(default_factory=list)   # seconds after the Stage 1 clear
 
 
 def simulate(seed: int, cfg: GameConfig | None = None, max_seconds: float = MAX_SECONDS, stage2: bool = False,
@@ -224,7 +225,7 @@ def _play_stage2(run: RunResult, p: PlayerState, cfg: GameConfig, rng: np.random
     seats = {i: "slots" for i in range(len(p.agents))}
     for i, slot in enumerate(p.agents):
         slot.seat, slot.game = i, "slots"
-    if len(p.agents) > econ.slots_seats:  # only with fewer seats than Stage 1 agents (a proposal)
+    if len(p.agents) > econ.slots_seats:  # Stage 2 opens with fewer slots seats than agents: wait for the table
         for slot in p.agents[econ.slots_seats:]:
             seats[slot.seat] = "idle"
         p.agents = p.agents[:econ.slots_seats]
@@ -242,6 +243,7 @@ def _play_stage2(run: RunResult, p: PlayerState, cfg: GameConfig, rng: np.random
         if p.bankroll_cents < bet_cents(econ, p.levels):
             p.bankroll_cents = econ.starting_bankroll_cents
             run.stage2_resets += 1
+            run.stage2_reset_times.append(t)
         if abs(t - 2400) < dt / 2 + 1e-9:
             bj = [s for s in p.agents if s.game == "blackjack"]
             run.agreement_40 = [s.agent.agreement() for s in bj]
@@ -258,6 +260,9 @@ def _play_stage2(run: RunResult, p: PlayerState, cfg: GameConfig, rng: np.random
             check = check_purchase(econ, p.levels, p.bankroll_cents, name)
             if not check.ok:
                 break
+            if BUFFER_UNITS and p.levels.get("ram", 0) >= cfg.bj.bet_unlock_ram and \
+                    p.bankroll_cents - check.cost_cents < BUFFER_UNITS * bj_unit_cents(econ, p.levels):
+                break       # a counter keeps a bankroll behind its bets
             p.bankroll_cents -= check.cost_cents
             p.levels[name] = p.levels.get(name, 0) + 1
             nxt += 1
@@ -294,11 +299,13 @@ class OracleAgent(BlackjackAgent):
     def choose_action(self, s: int, can_double: bool) -> int:
         return self._basic(s, can_double)
 
-    def choose_multiplier(self, bucket: int) -> int:
-        return counting_multiplier(bucket - 2, self.rules.bet_multipliers)
+    def choose_multiplier(self, bucket: int, cap: int | None = None) -> int:
+        cap = self.rules.ram_spread[-1] if cap is None else cap
+        return cap if bucket - 2 >= 2 else 1     # the spread wherever the count gives the player an edge
 
 
 ORACLE = False  # set by --oracle in the worker processes
+BUFFER_UNITS = 0  # set by --buffer-units: once counting, the bot keeps this many bet units after a purchase
 
 
 def _seat_agent(p: PlayerState, cfg: GameConfig, rng: np.random.Generator, seat: int, game: str) -> None:
@@ -318,9 +325,10 @@ def _simulate_seed(args: tuple) -> RunResult:
     seed, cfg, *rest = args
     if not rest:
         return simulate(seed, cfg)
-    stage2, order, slots_only, *oracle = rest
-    global ORACLE
-    ORACLE = bool(oracle and oracle[0])
+    stage2, order, slots_only, *extra = rest
+    global ORACLE, BUFFER_UNITS
+    ORACLE = bool(extra and extra[0])
+    BUFFER_UNITS = int(extra[1]) if len(extra) > 1 else 0
     return simulate(seed, cfg, stage2=stage2, order=order, slots_only=slots_only)
 
 
@@ -404,8 +412,8 @@ class PacingReport:
 
 def run_seeds(seeds: Iterable[int], workers: int | None = None, cfg: GameConfig | None = None,
               stage2: bool = False, order: list[str] | None = None, slots_only: bool = False,
-              oracle: bool = False) -> PacingReport:
-    jobs = [(s, cfg, stage2, order, slots_only, oracle) if stage2 else (s, cfg) for s in seeds]
+              oracle: bool = False, buffer_units: int = 0) -> PacingReport:
+    jobs = [(s, cfg, stage2, order, slots_only, oracle, buffer_units) if stage2 else (s, cfg) for s in seeds]
     workers = workers or min(len(jobs), os.cpu_count() or 1)
     if workers <= 1:
         return PacingReport([_simulate_seed(j) for j in jobs])
@@ -422,9 +430,10 @@ def describe_economy(cfg: GameConfig) -> str:
 
 def describe_stage2(cfg: GameConfig) -> str:
     e, b = cfg.econ, cfg.bj
-    return (f"Stage 2: {e.slots_seats} slots seats at <= ${e.slots_max_bet_cents / 100:.2f} | blackjack "
+    return (f"Stage 2: {e.slots_seats} slots seat{'s' if e.slots_seats != 1 else ''} at <= ${e.slots_max_bet_cents / 100:.2f} | blackjack "
             f"{b.hands_per_spin:g} hands per slots spin, unit ${e.bet2_base_cents / 100:.2f} + "
-            f"${e.bet2_step_cents / 100:.2f} x Bet size II, bets {'/'.join(f'{m}x' for m in b.bet_multipliers)} | "
+            f"${e.bet2_step_cents / 100:.2f} x Bet size II, bets 1x or up to {'/'.join(f'{m}' for m in b.ram_spread)}x by RAM 3-8, "
+            f"{b.practice_per_gpu} practice hands per GPU level | "
             f"{b.decks} decks, {b.penetration:.0%} penetration{', double after a hit' if b.double_after_hit else ''}")
 
 
@@ -541,11 +550,13 @@ def main() -> None:
     proposal.add_argument("--bet2-step", type=int, help="cents")
     proposal.add_argument("--bet2-base", type=int, help="blackjack unit at Bet size II level 0, cents")
     proposal.add_argument("--double-after-hit", action="store_true")
-    proposal.add_argument("--multipliers", help="bet multipliers, e.g. 1,2,4,8,12")
+    proposal.add_argument("--ram-spread", help="largest bet at RAM 3..8, e.g. 2,4,6,8,10,12")
     proposal.add_argument("--bj", action="append", metavar="KEY=VALUE",
                           help="override a blackjack.json setting, e.g. --bj epsilon_min=0.01 (repeatable)")
     proposal.add_argument("--no-ram-gpu", action="store_true",
-                          help="RAM and GPU are bought as usual but have no effect (replay 500, 1 update, no counting)")
+                          help="RAM and GPU are bought as usual but have no effect (no count, no practice hands)")
+    parser.add_argument("--buffer-units", type=int, default=0,
+                        help="bot strategy: once counting, keep this many blackjack units after each purchase")
     proposal.add_argument("--oracle", action="store_true",
                           help="upper bound: blackjack agents play basic strategy and the reference spread from the start")
     args = parser.parse_args()
@@ -554,15 +565,15 @@ def main() -> None:
         bj_set["ram_gpu_effects"] = False
     cfg = with_overrides(load_game_config(), args.slots_seats, args.hands_per_spin, args.bet2_step,
                          args.double_after_hit, args.bet2_base, bj_set)
-    if args.multipliers:
-        cfg = replace(cfg, blackjack=replace(cfg.bj, bet_multipliers=tuple(int(m) for m in args.multipliers.split(","))))
+    if args.ram_spread:
+        cfg = replace(cfg, blackjack=replace(cfg.bj, ram_spread=tuple(int(m) for m in args.ram_spread.split(","))))
     oracle = args.oracle
     seeds = range(args.first_seed, args.first_seed + args.seeds)
     orders = stage2_orders(cfg)
     if args.search:
         print(f"Stage 2 buying orders over {args.search} seeds (minutes from the Stage 1 clear):")
         for name, order in orders.items():
-            rep = run_seeds(range(args.search), args.workers, cfg, stage2=True, order=order, oracle=oracle)
+            rep = run_seeds(range(args.search), args.workers, cfg, stage2=True, order=order, oracle=oracle, buffer_units=args.buffer_units)
             med, p10, p90 = rep.stage2_stats()
             print(f"  {name:<52} median {_fmt(med):>11}  p10 {_fmt(p10):>11}  p90 {_fmt(p90):>11}  "
                   f"Reset in {rep.stage2_reset_share:.0%} of runs")
@@ -572,13 +583,13 @@ def main() -> None:
         return
     order = orders[args.order]
     if not args.slots_only:
-        report = run_seeds(seeds, args.workers, cfg, stage2=True, order=order, oracle=oracle)
+        report = run_seeds(seeds, args.workers, cfg, stage2=True, order=order, oracle=oracle, buffer_units=args.buffer_units)
         print(format_report(report, cfg))
         print()
         print(f"Stage 2 buying order ({args.order}): " + ", ".join(order))
         print(format_stage2(report, cfg))
     if args.slots_only or not args.no_necessity:
-        alone = run_seeds(seeds, args.workers, cfg, stage2=True, order=order, slots_only=True)
+        alone = run_seeds(seeds, args.workers, cfg, stage2=True, order=order, slots_only=True, buffer_units=args.buffer_units)
         print()
         print("Necessity check: blackjack never played (extra agents wait), same buying order")
         print(format_stage2(alone, cfg, "slots only", steps=False))
@@ -588,9 +599,9 @@ def main() -> None:
             print(f"slots only / normal median: {slots / normal:.2f}x  (target: >= 1.5x, or no clear within 4 hours): "
                   f"{'PASS' if ok else 'MISS'}")
             bare_cfg = replace(cfg, blackjack=replace(cfg.bj, ram_gpu_effects=False))
-            bare = run_seeds(seeds, args.workers, bare_cfg, stage2=True, order=order, oracle=oracle)
+            bare = run_seeds(seeds, args.workers, bare_cfg, stage2=True, order=order, oracle=oracle, buffer_units=args.buffer_units)
             print()
-            print("RAM/GPU check: RAM and GPU bought as usual but with no effect (replay 500, 1 update, no counting)")
+            print("RAM/GPU check: RAM and GPU bought as usual but with no effect (no count, no practice hands)")
             print(format_stage2(bare, bare_cfg, "no RAM/GPU effects", steps=False))
             slow = bare.stage2_stats()[0]
             ok = (not np.isfinite(slow)) or slow >= 1.1 * normal

@@ -41,9 +41,9 @@ def test_payback_prefers_income():
 
 
 # ---- Stage 2 (Phase 3) -------------------------------------------------------------------------
-# The brief's Stage 2 targets are not met with the fixed values; DESIGN.md ("Appendix: Phase 3")
-# has the measurements and the proposed changes. They stay here as strict expected failures, so
-# a change that meets them shows up as an XPASS error and the marker can be removed.
+# Targets that are met are normal tests. The pace target (72-88 min) and the necessity check are not
+# met with cautious betting; DESIGN.md has the measurements and options. They stay as strict expected
+# failures, so a change that meets them shows up as an XPASS error and the marker can be removed.
 
 @pytest.fixture(scope="module")
 def stage2_report():
@@ -69,19 +69,24 @@ def test_stage1_is_the_same_when_the_bot_goes_on_to_stage2(stage2_report):
 
 
 def test_stage2_measured_pacing(stage2_report):
-    """What the shipped settings give (DESIGN.md): every seed clears; with pretrained blackjack agents the
-    median is about 67 minutes (it was about 100 with agents that started from an empty table)."""
+    """What the shipped settings give (DESIGN.md): every seed clears, median about 127 minutes. Slots have
+    one seat, and blackjack agents bet cautiously (owner decision, Dec 6, 2026): they sit out counts the
+    bet table expects to lose and never bet more than 5% of cash above 1x."""
     m = stage2_report.stage2_minutes
     assert np.isfinite(m).all()
     med, p10, p90 = stage2_report.stage2_stats()
-    assert 62 <= med <= 72, med
-    assert stage2_report.stage2_reset_share <= 0.5     # was 100% before pretraining
+    assert 115 <= med <= 140, med
     first = stage2_report.runs[0].stage2_purchases
     assert first[0].seconds < 300  # Stage 2 shopping starts within minutes of the clear
 
 
-@pytest.mark.xfail(strict=True, reason="with 2 slots seats Stage 2 can't be slower than slots alone (~65 min) "
-                   "unless blackjack loses money; pretrained agents lose little (median ~67 min); see DESIGN.md")
+def test_stage2_resets_in_at_most_half_the_runs(stage2_report):
+    """The user's target, met: 25% of runs use Reset in Stage 2 (it was 100% with full bets on 1 seat)."""
+    assert stage2_report.stage2_reset_share <= 0.5, stage2_report.stage2_reset_share
+
+
+@pytest.mark.xfail(strict=True, reason="cautious betting (owner decision, Dec 6, 2026) gives a median of about "
+                   "127 min; the bets that reach 72-88 min make every run reset. See DESIGN.md for the options")
 def test_stage2_pacing_target(stage2_report):
     med, p10, p90 = stage2_report.stage2_stats()
     assert 72 <= med <= 88 and p10 >= 60 and p90 <= 105
@@ -89,15 +94,17 @@ def test_stage2_pacing_target(stage2_report):
 
 
 def test_slots_only_run_matches_the_brief_arithmetic(slots_only_report):
-    """2 agents x $3 x 5.75 spins/s x 0.155 = about $5.35/s, so about an hour for $20,000."""
+    """1 agent x $3 x 5.75 spins/s x 0.155 = about $2.70/s; the farm agents wait (no table), so about
+    two hours for the Stage 2 prices."""
     med, _, _ = slots_only_report.stage2_stats()
-    assert 60 <= med <= 70, med
+    assert 120 <= med <= 140, med
     assert all(r.bj_profit_cents == 0 for r in slots_only_report.runs)
     incomes = [r.stage2_purchases[0].measured_income for r in slots_only_report.runs]
-    assert 5.0 <= np.median(incomes) <= 5.7
+    assert 2.4 <= np.median(incomes) <= 3.0, np.median(incomes)
 
 
-@pytest.mark.xfail(strict=True, reason="slots alone clear Stage 2 faster than the normal run; see DESIGN.md")
+@pytest.mark.xfail(strict=True, reason="blackjack earns about break-even with cautious bets, so slots alone "
+                   "clear about as fast (1.02x); see DESIGN.md")
 def test_necessity_check(stage2_report, slots_only_report):
     normal, alone = stage2_report.stage2_stats()[0], slots_only_report.stage2_stats()[0]
     assert not np.isfinite(alone) or alone >= 1.5 * normal
@@ -124,18 +131,8 @@ def test_bot_stage2_purchases_are_legal():
     assert stage2_cleared(CFG.econ, levels)
 
 
-def test_ram_and_gpu_measured(stage2_report, no_ram_gpu_report):
-    """What RAM and GPU are worth now (DESIGN.md): within a few percent either way. The bet table starts
-    empty and can't learn the count's edge in the few thousand hands an agent plays in Stage 2, and
-    replay has nothing left to teach a pretrained play table."""
+def test_ram_and_gpu_matter(stage2_report, no_ram_gpu_report):
+    """The user's target, met: with RAM and GPU bought but without their effects (no count, no practice
+    hands) the median is at least 10% slower (measured 1.25x: 159 vs 127 minutes, and 99% of runs reset)."""
     normal, bare = stage2_report.stage2_stats()[0], no_ram_gpu_report.stage2_stats()[0]
-    assert np.isfinite(no_ram_gpu_report.stage2_minutes).all()
-    assert 0.9 <= bare / normal <= 1.1, (normal, bare)
-
-
-@pytest.mark.xfail(strict=True, reason="RAM/GPU change the median by under 10%: the bet table can't learn in "
-                   "Stage 2 and the play table is pretrained; see DESIGN.md for the proposal")
-def test_ram_and_gpu_still_matter(stage2_report, no_ram_gpu_report):
-    """The user's target: without the RAM and GPU upgrades' effects the median is at least 10% slower."""
-    normal, bare = stage2_report.stage2_stats()[0], no_ram_gpu_report.stage2_stats()[0]
-    assert not np.isfinite(bare) or bare >= 1.1 * normal
+    assert not np.isfinite(bare) or bare >= 1.1 * normal, (normal, bare)

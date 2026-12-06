@@ -10,7 +10,7 @@ from flask import Flask, g, render_template
 
 from . import db
 from .config import Settings, load_game_config
-from .game import MemoryCache, Presence, Ticker
+from .game import MemoryCache, Presence, Ticker, enforce_slots_limit_all
 from .security import (LocalProxyFix, RateLimiter, SessionInterface, check_csrf, csrf_token,
                        set_security_headers)
 
@@ -57,6 +57,11 @@ def create_app(settings: Settings | None = None, start_ticker: bool | None = Non
     app.extensions["signup_limiter"] = RateLimiter(limit=10, window_seconds=60 * 60)
 
     db.init_db(settings.db_path)  # creates or migrates the schema
+    _conn = db.connect(settings.db_path)
+    try:
+        enforce_slots_limit_all(_conn, app.config["GAME"])   # one slots seat for players already in Stage 2
+    finally:
+        _conn.close()
     presence = Presence(app.config["GAME"].econ.active_window_seconds)
     app.extensions["presence"] = presence
     app.extensions["bj_cache"] = MemoryCache()  # blackjack memories between ticks (shared with the ticker)

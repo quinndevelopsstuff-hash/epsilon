@@ -8,10 +8,12 @@ The agent learns two tables:
 
 - the play table, a Q-table over (player total 4-21, dealer upcard 2-11, soft flag) x (hit, stand,
   double), updated with Q(s,a) += alpha * (r + max Q(s',.) - Q(s,a)), no discounting, the next-state
-  value 0 when the hand ends, and replayed from a buffer after every hand;
+  value 0 when the hand ends;
 - the bet table (from RAM level 3), one estimate per Hi-Lo true-count bucket of the profit per unit
   of bet in that bucket. A multiplier m is worth m times the estimate, so the greedy choice is the
-  largest multiplier when the estimate is positive and the smallest otherwise.
+  largest allowed multiplier when the estimate is positive and 1x otherwise. RAM sets the largest
+  allowed multiplier (the bet spread). GPU runs free practice hands on a simulated shoe after every
+  real hand; they play with the agent's own policy, cost nothing and train only the bet table.
 
 New agents start from a pretrained play table (app/data/blackjack_pretrained.npz, made offline by
 `python -m app.pretrain_blackjack`); the bet table always starts empty.
@@ -59,37 +61,47 @@ class Rules:
     alpha_decay: float = 0.1             # alpha = alpha_start / (1 + alpha_decay * visits of that state-action)
     alpha_min: float = 0.002
     q_init: float = 1.0                  # optimistic start: untried actions get tried until their samples say otherwise
-    replay_weight: float = 1.0           # learning weight of one hand's replay, spread over its samples
-    replay_batch: int = 4                # transitions sampled per replay update
-    bet_multipliers: tuple[int, ...] = (1, 2, 4, 8)
+    # Bet spread: largest multiplier at RAM 3, 4, ..., 8 (RAM 3 unlocks the count). Bets are 1x or that.
+    ram_spread: tuple[int, ...] = (2, 4, 6, 8, 10, 12)
+    practice_per_gpu: int = 10           # free simulated hands per real hand, per GPU level (needs the count)
+    bet_cash_share: float = 0.0          # > 0: a bet above 1x never exceeds this share of cash (0 = no limit)
+    sit_out: bool = False                # with the count, watch (don't bet) hands whose count estimate is negative
     bet_alpha_min: float = 0.0           # 0 = plain running average per bucket, like the slots bandit
     bet_prior: float = -0.05             # each bucket's estimate starts here, worth bet_prior_hands hands,
     bet_prior_hands: int = 100           # so a few lucky hands can't switch a bucket to the biggest bet
     bet_unlock_ram: int = 3
-    replay_base: int = 500
-    replay_per_ram: int = 1000
     # Exploration for blackjack agents (separate from slots and the Stage 1 slider).
     epsilon_start: float = 0.10
     epsilon_decay: float = 0.9995        # per hand
     epsilon_min: float = 0.02
     pretrained: str = "data/blackjack_pretrained.npz"   # relative to app/; "" = start from q_init
     ram_gpu_effects: bool = True         # False only for measuring: RAM and GPU are bought but do nothing
+    ram_effect_cap: int = 8              # < 8 only for measuring: RAM levels above this do nothing
 
     @property
     def key(self) -> tuple:
         return (self.decks, self.penetration, self.dealer_hits_soft17, self.blackjack_pays, self.double_after_hit)
 
-    def replay_capacity(self, ram: int) -> int:
-        return self.replay_base + self.replay_per_ram * ram
+    def max_multiplier(self, ram: int) -> int:
+        """The bet spread at this RAM level: 1 (no count) below bet_unlock_ram."""
+        ram = min(ram, self.ram_effect_cap)
+        if ram < self.bet_unlock_ram:
+            return 1
+        return self.ram_spread[min(ram - self.bet_unlock_ram, len(self.ram_spread) - 1)]
+
+    def practice_hands(self, gpu: int) -> int:
+        return self.practice_per_gpu * gpu
 
 
 def load_rules(path: Path = HERE / "blackjack.json") -> Rules:
     data = {k: v for k, v in json.loads(path.read_text()).items() if not k.startswith("_")}
-    if "bet_multipliers" in data:
-        data["bet_multipliers"] = tuple(int(m) for m in data["bet_multipliers"])
+    if "ram_spread" in data:
+        data["ram_spread"] = tuple(int(m) for m in data["ram_spread"])
     rules = Rules(**data)
     if not (4 <= rules.decks <= 8 and 0.65 <= rules.penetration <= 0.80):
         raise ValueError("blackjack.json: decks must be 4-8 and penetration 0.65-0.80")
+    if not (rules.ram_spread and max(rules.ram_spread) <= 12 and min(rules.ram_spread) >= 1):
+        raise ValueError("blackjack.json: the bet spread must be between 1x and 12x")
     return rules
 
 
@@ -370,13 +382,14 @@ class HandsResult:
     wagered_cents: int = 0
     profit_cents: int = 0
     returns: list[float] = field(default_factory=list)   # per hand: payout per $1 wagered
+    watched: int = 0                                     # hands sat out (proposal: sit_out)
 
 
 @register
 class BlackjackAgent(Agent):
-    """Q-learning for hit/stand/double, a bandit over true-count buckets for the bet, and a replay buffer.
+    """Q-learning for hit/stand/double and an estimate per true-count bucket for the bet.
 
-    The replay buffer and the shoe live in memory only; to_state() keeps the learned tables.
+    The shoes (real and practice) live in memory only; to_state() keeps the learned tables.
     """
 
     kind = "q_blackjack"
@@ -389,13 +402,14 @@ class BlackjackAgent(Agent):
         self.decay = float(decay)
         self.min_epsilon = float(min_epsilon)
         self.q = [self.rules.q_init] * (N_STATES * 3)
-        self.visits = [0] * (N_STATES * 3)   # real (not replayed) updates per state and action
+        self.visits = [0] * (N_STATES * 3)   # play-table updates per state and action
         self.hands = 0
         self.bet_values = [0.0] * len(BUCKETS)
         self.bet_counts = [0] * len(BUCKETS)
-        self.replay: list[tuple[int, int, float, int]] = []
-        self.replay_pos = 0
+        self.practice = 0                    # practice hands played (bet table only)
+        self.watched = 0                     # real hands sat out because the count said lose (sit_out)
         self.shoe: Shoe | None = None
+        self.practice_shoe: Shoe | None = None
         self.last_bucket: int | None = None
         self._u: list[float] = []
         self._ui = 0
@@ -445,27 +459,49 @@ class BlackjackAgent(Agent):
         if real:
             self.visits[i] = n + 1
 
-    def greedy_multiplier(self, bucket: int) -> int:
-        m = self.rules.bet_multipliers
-        return m[-1] if self.bet_estimate(bucket) > 0 else m[0]
+    def greedy_multiplier(self, bucket: int, cap: int | None = None) -> int:
+        """The largest allowed multiplier when the bucket's estimate is positive, else 1x."""
+        cap = self.rules.ram_spread[-1] if cap is None else cap
+        return cap if self.bet_estimate(bucket) > 0 else 1
 
     def bet_estimate(self, bucket: int) -> float:
         """Profit per unit bet in this bucket: the running average, shrunk toward the cautious prior."""
         r, n = self.rules, self.bet_counts[bucket]
         return (r.bet_prior * r.bet_prior_hands + self.bet_values[bucket] * n) / (r.bet_prior_hands + n)
 
-    def choose_multiplier(self, bucket: int) -> int:
+    def choose_multiplier(self, bucket: int, cap: int | None = None) -> int:
         # No exploration needed: every hand in a bucket updates its one estimate, whatever the bet.
-        return self.greedy_multiplier(bucket)
+        return self.greedy_multiplier(bucket, cap)
 
-    def remember(self, transition: tuple[int, int, float, int], capacity: int) -> None:
-        buf = self.replay
-        if len(buf) < capacity:
-            buf.append(transition)
-        else:
-            self.replay_pos %= len(buf)
-            buf[self.replay_pos] = transition
-            self.replay_pos += 1
+    def record_bucket(self, bucket: int, profit: float) -> None:
+        """One more sample of profit per unit bet at this count (a real or a practice hand)."""
+        self.bet_counts[bucket] += 1
+        step = max(1.0 / self.bet_counts[bucket], self.rules.bet_alpha_min)
+        self.bet_values[bucket] += (profit - self.bet_values[bucket]) * step
+
+    def practise(self, n: int) -> None:
+        """n free practice hands on the agent's own simulated shoe: no cash, no effect on the real shoe or
+        the play table. They play with the agent's play table at its exploration floor, the way it plays
+        once its epsilon has decayed, so the estimates match what real hands at that count will earn
+        (the decaying start of epsilon would otherwise stay in the running averages for good)."""
+        if n <= 0:
+            return
+        rules = self.rules
+        if self.practice_shoe is None:
+            self.practice_shoe = Shoe(rules, np.random.default_rng(self.rng.integers(2**63)))
+        shoe = self.practice_shoe
+        floor, greedy, rand = self.min_epsilon, self.greedy, self._rand
+
+        def choose(st: int, can_double: bool) -> int:
+            if floor and rand() < floor:
+                return int(rand() * (3 if can_double else 2))
+            return greedy(st, can_double)
+        for _ in range(n):
+            if shoe.needs_shuffle():
+                shoe.shuffle()
+            bucket = bucket_index(shoe.true_count)
+            self.record_bucket(bucket, play_hand(shoe, choose, rules)[0])
+        self.practice += n
 
     def play(self, bankroll_cents: int, n_hands: int, unit_cents: int, min_bet_cents: int,
              ram: int = 0, gpu: int = 0) -> HandsResult:
@@ -474,10 +510,9 @@ class BlackjackAgent(Agent):
         if self.shoe is None:
             self.shoe = Shoe(rules, self.rng)
         shoe = self.shoe
-        capacity = rules.replay_capacity(ram)
-        counting = ram >= rules.bet_unlock_ram
-        n_replay = (1 + gpu) * rules.replay_batch
-        replay_scale = rules.replay_weight / n_replay
+        counting = min(ram, rules.ram_effect_cap) >= rules.bet_unlock_ram
+        cap = rules.max_multiplier(ram)
+        n_practice = rules.practice_hands(gpu) if counting else 0
         res = HandsResult()
         for _ in range(n_hands):
             if bankroll_cents < min_bet_cents:
@@ -485,22 +520,28 @@ class BlackjackAgent(Agent):
             if shoe.needs_shuffle():
                 shoe.shuffle()
             bucket = bucket_index(shoe.true_count) if counting else None
-            mult = self.choose_multiplier(bucket) if counting else 1
+            if counting and rules.sit_out and self.bet_estimate(bucket) <= 0:
+                # watched, not bet: the count moves on and the outcome teaches the bet table; no cash changes hands
+                self.record_bucket(bucket, play_hand(shoe, self.greedy, rules)[0])
+                self.practise(n_practice)
+                self.last_bucket = bucket
+                res.watched += 1
+                self.watched += 1
+                continue
+            mult = self.choose_multiplier(bucket, cap) if counting else 1
+            if mult > 1 and rules.bet_cash_share > 0:
+                mult = max(1, min(mult, int(bankroll_cents * rules.bet_cash_share // unit_cents)))
             bet = min(unit_cents * mult, bankroll_cents)
             profit, decisions = play_hand(shoe, self.choose_action, rules, can_double=bankroll_cents >= 2 * bet)
             last = len(decisions) - 1
             for i, (s, a) in enumerate(decisions):
-                t = (s, a, profit, -1) if i == last else (s, a, 0.0, decisions[i + 1][0])
-                self.learn(*t)
-                self.remember(t, capacity)
-            if self.replay:
-                buf, n = self.replay, len(self.replay)
-                for _ in range(n_replay):
-                    self.learn(*buf[int(self._rand() * n)], False, replay_scale)
+                if i == last:
+                    self.learn(s, a, profit, -1)
+                else:
+                    self.learn(s, a, 0.0, decisions[i + 1][0])
             if bucket is not None:
-                self.bet_counts[bucket] += 1
-                step = max(1.0 / self.bet_counts[bucket], rules.bet_alpha_min)
-                self.bet_values[bucket] += (profit - self.bet_values[bucket]) * step
+                self.record_bucket(bucket, profit)
+                self.practise(n_practice)
             self.last_bucket = bucket
             self.hands += 1
             self.epsilon = max(self.min_epsilon, self.epsilon * self.decay)
@@ -544,6 +585,8 @@ class BlackjackAgent(Agent):
             "visits": list(self.visits),
             "bet_values": [round(v, 6) for v in self.bet_values],
             "bet_counts": list(self.bet_counts),
+            "practice": self.practice,
+            "watched": self.watched,
         }
 
     @classmethod
@@ -560,6 +603,8 @@ class BlackjackAgent(Agent):
             agent.visits = [int(v) for v in visits]
         agent.bet_values = [float(v) for v in state.get("bet_values", agent.bet_values)]
         agent.bet_counts = [int(v) for v in state.get("bet_counts", agent.bet_counts)]
+        agent.practice = int(state.get("practice", 0))
+        agent.watched = int(state.get("watched", 0))
         return agent
 
 

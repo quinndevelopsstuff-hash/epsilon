@@ -38,7 +38,7 @@ def test_phase1_database_upgrades_in_place(tmp_path):
 
     assert db.init_db(path) == 1
     conn = db.connect(path)
-    assert db.schema_version(conn) == db.LATEST_VERSION == 3
+    assert db.schema_version(conn) == db.LATEST_VERSION == 4
     assert (tmp_path / "epsilon.db.v1.bak").exists()
 
     after = conn.execute(
@@ -61,7 +61,7 @@ def test_phase1_database_upgrades_in_place(tmp_path):
         [(1, 0, "slots"), (2, 0, "slots")]
 
     # Running it again changes nothing.
-    assert db.init_db(path) == 3
+    assert db.init_db(path) == 4
 
 
 def test_migrated_accounts_keep_playing(tmp_path):
@@ -107,7 +107,7 @@ def make_phase2_db(path):
     conn.close()
 
 
-def test_phase2_database_upgrades_to_v3_in_place(tmp_path):
+def test_phase2_database_upgrades_to_v4_in_place(tmp_path):
     path = tmp_path / "epsilon.db"
     make_phase2_db(path)
     query = "SELECT id, bankroll_cents, lifetime_profit_cents, spins, active_seconds, stage1_seconds FROM players"
@@ -120,7 +120,7 @@ def test_phase2_database_upgrades_to_v3_in_place(tmp_path):
     backup = sqlite3.connect(tmp_path / "epsilon.db.v2.bak")
     assert backup.execute("SELECT version FROM schema_version").fetchone()[0] == 2
     conn = db.connect(path)
-    assert db.schema_version(conn) == 3
+    assert db.schema_version(conn) == 4
     assert [tuple(r) for r in conn.execute(query)] == before
     assert [tuple(r) for r in conn.execute("SELECT * FROM agents ORDER BY id")] == agents_before
     assert [tuple(r) for r in conn.execute("SELECT * FROM curve_points ORDER BY id")] == curves_before
@@ -138,8 +138,15 @@ def test_phase2_database_upgrades_to_v3_in_place(tmp_path):
     client = app.test_client()
     assert login(client, username="alice").status_code == 302
     state = client.get("/api/state").get_json()
-    assert state["stage1"]["cleared"] and [a["game"] for a in state["agents"]] == ["slots", "slots"]
-    assert state["agents"][1]["curve"] == [[900, 1.12]]
+    # At startup Stage 2 accounts keep one slots seat: agent 2 waits for the table, its memory kept
+    assert state["stage1"]["cleared"] and [a["game"] for a in state["agents"]] == ["slots", "idle"]
+    assert state["notice"] == ("Stage 2 is open: slots now have 1 seat, so Agent 2 moved to blackjack; "
+                               "it waits until you buy the Blackjack table.")
+    assert client.get("/api/state").get_json()["notice"] is None          # shown once
+    assert [tuple(r) for r in conn.execute("SELECT * FROM agents ORDER BY id")] == agents_before
+    assert [tuple(r) for r in conn.execute("SELECT player_id, slot, game FROM seats ORDER BY player_id, slot")] == \
+        [(1, 0, "slots"), (1, 1, "idle"), (2, 0, "slots")]
+    assert conn.execute("SELECT notice FROM players WHERE id = 2").fetchone()[0] is None   # Stage 1 player untouched
     assert [r["name"] for r in state["shop2"]][0] == "blackjack"
     html = client.get("/leaderboard?tab=stage1").get_data(as_text=True)
     assert "Alice" in html and "40:00" in html

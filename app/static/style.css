@@ -168,3 +168,7 @@ label.compare input { display: inline; width: auto; margin: 0; }
   .bj-grid td { width: 1.45em; }
   .bj-grid th { padding: 1px 2px; }
 }
+.notice { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; border-color: var(--accent); background: var(--warn-bg); }
+.notice p { margin: 0; min-width: 0; flex: 1 1 16em; }
+
+.bet-table td:nth-child(2) { white-space: nowrap; }

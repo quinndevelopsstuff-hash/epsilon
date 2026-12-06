@@ -21,7 +21,7 @@ def test_shipped_table_matches_the_rules_and_the_stop_rule():
     meta = table.meta
     assert tuple(meta["rules_key"]) == RULES.key
     assert -0.010 <= meta["greedy_return"] <= -0.005 and -0.010 <= meta["confirm_return"] <= -0.005
-    assert 0.90 <= meta["agreement"] <= 0.97      # about 94%: see DESIGN.md on why not 85%
+    assert 0.90 <= meta["agreement"] <= 0.99      # about 98%: see DESIGN.md on why not 85%
 
 
 def test_shipped_table_plays_close_to_basic_strategy():
@@ -35,7 +35,7 @@ def test_new_blackjack_agents_start_from_the_table():
     table = load_pretrained(RULES)
     agent = new_bj_agent(CFG, np.random.default_rng(1))
     assert agent.q == pytest.approx(table.q.tolist()) and agent.visits == table.visits.tolist()
-    assert agent.epsilon == RULES.epsilon_start == 0.10 and agent.min_epsilon == RULES.epsilon_min == 0.02
+    assert agent.epsilon == RULES.epsilon_start == 0.10 and agent.min_epsilon == RULES.epsilon_min == 0.002
     assert agent.hands == 0 and agent.bet_counts == [0] * 7 and agent.bet_values == [0.0] * 7
     assert agent.q is not new_bj_agent(CFG).q                    # each agent gets its own copy
     agent.q[0] = 99.0

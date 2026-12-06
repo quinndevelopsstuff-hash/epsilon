@@ -25,7 +25,10 @@ from .blackjack import (BUCKET_LABELS, BlackjackAgent, Rules, Shoe, basic_policy
 HOUSE_TARGET = (-0.008, -0.003)
 COUNT_TARGET = (0.003, 0.015)
 AGREEMENT_TARGET = 0.90
-LEVELS = ((0, 0), (4, 4), (8, 8))
+# Play learning from an empty table is measured without the count: RAM and GPU don't change how play is
+# learned, and with sit_out an empty-table agent with the count watches almost every hand (its bet table
+# starts below 0), so it never plays enough real hands to learn. Game agents start pretrained.
+LEVELS = ((0, 0),)
 
 
 # ---- edges -----------------------------------------------------------------------------------
@@ -97,6 +100,33 @@ def measure_edges(rules: Rules, hands: int = 2_000_000, workers: int | None = No
     return total
 
 
+def sweep_edges(hands: int = 4_000_000, workers: int | None = None, base: Rules | None = None):
+    """Every allowed rule setting: decks 4-8, penetration 65-80%, dealer stands or hits soft 17."""
+    base = base or load_rules()
+    out = []
+    for h17 in (False, True):
+        for decks in (4, 5, 6, 7, 8):
+            for pen in (0.65, 0.70, 0.75, 0.80):
+                r = replace(base, decks=decks, penetration=pen, dealer_hits_soft17=h17)
+                out.append((r, measure_edges(r, hands, workers)))
+    return out
+
+
+def format_sweep(results, hands: int) -> list[str]:
+    lines = [f"every allowed setting, {hands:,} hands each (house edge = basic strategy, flat bet; counting = "
+             f"reference spread 1/2/4/8x). Standard error: about 0.06% (house), 0.1% (counting)",
+             "decks  reshuffle  dealer soft 17 | house edge  counting edge | both in range"]
+    for r, e in results:
+        ok = HOUSE_TARGET[0] <= e.house_edge <= HOUSE_TARGET[1] and COUNT_TARGET[0] <= e.counting_edge <= COUNT_TARGET[1]
+        lines.append(f"{r.decks:>5}  {r.penetration:>9.0%}  {'hits' if r.dealer_hits_soft17 else 'stands':>14} | "
+                     f"{e.house_edge * 100:+9.3f}%  {e.counting_edge * 100:+12.3f}% | {'yes' if ok else 'no'}")
+    best_h = max(results, key=lambda t: t[1].house_edge)
+    best_c = max(results, key=lambda t: t[1].counting_edge)
+    lines.append(f"best house edge: {describe_rules(best_h[0])}: {best_h[1].house_edge * 100:+.3f}%")
+    lines.append(f"best counting edge: {describe_rules(best_c[0])}: {best_c[1].counting_edge * 100:+.3f}%")
+    return lines
+
+
 # ---- learning speed --------------------------------------------------------------------------
 
 @dataclass
@@ -134,11 +164,17 @@ class BasicPlayAgent(BlackjackAgent):
     def choose_action(self, s: int, can_double: bool) -> int:
         return self._basic(s, can_double)
 
+    def greedy(self, s: int, can_double: bool) -> int:      # watched and practice hands play the chart too
+        return self._basic(s, can_double)
 
-def _learn_job(args: tuple[Rules, int, int, int, int, int, float, bool]) -> LearnRun:
-    rules, seed, ram, gpu, hands, every, floor, basic_play = args
-    cls = BasicPlayAgent if basic_play else BlackjackAgent
-    agent = cls(min_epsilon=floor, rules=rules, rng=np.random.default_rng(seed))
+
+def _learn_job(args: tuple) -> LearnRun:
+    rules, seed, ram, gpu, hands, every, floor, basic_play, pretrained = args
+    if pretrained:
+        agent = BlackjackAgent.new(rules, rng=np.random.default_rng(seed))
+    else:
+        cls = BasicPlayAgent if basic_play else BlackjackAgent
+        agent = cls(min_epsilon=floor, rules=replace(rules, pretrained=""), rng=np.random.default_rng(seed))
     run = LearnRun(seed, ram, gpu, [], [], [])
     done = 0
     while done < hands:
@@ -146,13 +182,16 @@ def _learn_job(args: tuple[Rules, int, int, int, int, int, float, bool]) -> Lear
         done += every
         run.checkpoints.append(done)
         run.agreement.append(agent.agreement())
-        run.big_bets.append(min(agent.greedy_multiplier(5), agent.greedy_multiplier(6)) >= 4)
+        cap = max(rules.ram_spread)
+        run.big_bets.append(min(agent.greedy_multiplier(5, cap), agent.greedy_multiplier(6, cap)) >= 4)
     return run
 
 
 def learning_runs(rules: Rules, levels=LEVELS, seeds: int = 20, hands: int = 300_000, every: int = 2_000,
-                  floor: float = 0.05, workers: int | None = None, basic_play: bool = False) -> list[LearnRun]:
-    jobs = [(rules, s, ram, gpu, hands, every, floor, basic_play) for ram, gpu in levels for s in range(seeds)]
+                  floor: float = 0.05, workers: int | None = None, basic_play: bool = False,
+                  pretrained: bool = False) -> list[LearnRun]:
+    jobs = [(rules, s, ram, gpu, hands, every, floor, basic_play, pretrained)
+            for ram, gpu in levels for s in range(seeds)]
     workers = workers or min(len(jobs), os.cpu_count() or 1)
     if workers == 1:
         return [_learn_job(j) for j in jobs]
@@ -299,9 +338,10 @@ def format_edges(e: EdgeResult, rules: Rules) -> list[str]:
 
 
 def format_learning(runs: list[LearnRun], rules: Rules, floor: float = 0.05) -> list[str]:
-    lines = [f"learning speed (epsilon floor {floor:g}, median over seeds; checkpoints every "
-             f"{runs[0].checkpoints[0]:,} hands up to {runs[0].checkpoints[-1]:,})",
-             "RAM GPU  replay  hands to 90% agreement     agreement at 10k / 20k / 50k / end   "
+    lines = [f"learning speed from an empty play table (reference: game agents start pretrained; epsilon floor "
+             f"{floor:g}, median over seeds; checkpoints every {runs[0].checkpoints[0]:,} hands up to "
+             f"{runs[0].checkpoints[-1]:,})",
+             "RAM GPU  practice/hand  hands to 90% agreement     agreement at 10k / 20k / 50k / end   "
              "hands to >=4x at TC 3 and 4+"]
     by_level: dict[tuple[int, int], list[LearnRun]] = {}
     for r in runs:
@@ -312,9 +352,10 @@ def format_learning(runs: list[LearnRun], rules: Rules, floor: float = 0.05) -> 
         def at(h: int) -> float:
             i = min(range(len(cp)), key=lambda k: abs(cp[k] - h))
             return float(np.median([r.agreement[i] for r in rs]))
-        bets = (_median_hands([r.hands_to_big_bets() for r in rs]) if ram >= rules.bet_unlock_ram
+        counting = ram >= rules.bet_unlock_ram
+        bets = (_median_hands([r.hands_to_big_bets() for r in rs]) if counting
                 else "    n/a (bet table needs RAM 3)")
-        lines.append(f"{ram:>3} {gpu:>3} {rules.replay_capacity(ram):>7,}  "
+        lines.append(f"{ram:>3} {gpu:>3}  {rules.practice_hands(gpu) if counting else 0:>13}  "
                      f"{_median_hands([r.hands_to_agreement() for r in rs])}   "
                      f"{at(10_000):.3f} / {at(20_000):.3f} / {at(50_000):.3f} / {at(cp[-1]):.3f}   {bets}")
     return lines
@@ -325,7 +366,7 @@ def main() -> None:
     parser.add_argument("--hands", type=int, default=2_000_000)
     parser.add_argument("--seeds", type=int, default=20)
     parser.add_argument("--learn-hands", type=int, default=300_000)
-    parser.add_argument("--bet-hands", type=int, default=1_000_000)
+    parser.add_argument("--bet-hands", type=int, default=30_000)
     parser.add_argument("--workers", type=int, default=None)
     parser.add_argument("--quick", action="store_true", help="400,000 hands, 4 seeds, 100,000 learning hands")
     parser.add_argument("--proposal", action="store_true", help="also measure doubling after a hit")
@@ -334,7 +375,12 @@ def main() -> None:
                         help="only the play-table diagnosis: return and agreement after 0/1k/10k/100k/1M hands")
     parser.add_argument("--empty-start", action="store_true",
                         help="diagnose the old start: empty table, epsilon 0.50 x 0.9995, floor 0.05")
+    parser.add_argument("--sweep", action="store_true", help="edges for every allowed rule setting")
     args = parser.parse_args()
+    if args.sweep:
+        n = 1_000_000 if args.quick else 4_000_000
+        print("\n".join(format_sweep(sweep_edges(n, args.workers), n)))
+        return
     if args.diagnose:
         rules = load_rules()
         n_eval = 100_000 if args.quick else 400_000
@@ -345,7 +391,7 @@ def main() -> None:
         print("\n".join(format_diagnosis(runs, n_eval, label)))
         return
     if args.quick:
-        args.hands, args.seeds, args.learn_hands, args.bet_hands = 400_000, 4, 100_000, 300_000
+        args.hands, args.seeds, args.learn_hands, args.bet_hands = 400_000, 4, 100_000, 20_000
     rules = load_rules()
     print("\n".join(format_edges(measure_edges(rules, args.hands, args.workers), rules)))
     if args.proposal:
@@ -356,14 +402,17 @@ def main() -> None:
         print()
         runs = learning_runs(rules, seeds=args.seeds, hands=args.learn_hands, workers=args.workers)
         print("\n".join(format_learning(runs, rules)))
+        print("(RAM 0, GPU 0 only: RAM and GPU don't change play learning, and with the count an empty-table "
+              "agent sits out almost every hand)")
         print()
-        print("bet table alone (play fixed at basic strategy, so only the bet table learns):")
-        runs = learning_runs(rules, levels=((4, 4),), seeds=args.seeds, hands=args.bet_hands, every=10_000,
-                             workers=args.workers, basic_play=True)
-        print("RAM GPU  hands to >=4x at TC 3 and 4+")
+        print("bet table from a pretrained start, as in the game (real hands until it bets big at TC 3 and 4+):")
+        runs = learning_runs(rules, levels=((8, 0), (8, 4), (8, 8)), seeds=args.seeds, hands=args.bet_hands,
+                             every=1_000, workers=args.workers, pretrained=True)
+        print("RAM GPU  practice/hand  real hands to >=4x at TC 3 and 4+")
         for r_ in sorted({(r.ram, r.gpu) for r in runs}):
             rs = [r for r in runs if (r.ram, r.gpu) == r_]
-            print(f"{r_[0]:>3} {r_[1]:>3}  {_median_hands([r.hands_to_big_bets() for r in rs])}")
+            print(f"{r_[0]:>3} {r_[1]:>3}  {rules.practice_hands(r_[1]):>13}  "
+                  f"{_median_hands([r.hands_to_big_bets() for r in rs])}")
 
 
 if __name__ == "__main__":
