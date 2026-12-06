@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ error.code }} · Epsilon{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>{{ error.code }} {{ error.name }}</h1>
+  <p>{{ error.description }}</p>
+  <p><a href="{{ url_for('main.index') }}">Back to the game</a></p>
+</section>
+{% endblock %}

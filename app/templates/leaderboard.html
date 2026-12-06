@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Leaderboard · Epsilon{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Leaderboard</h1>
+  <p class="muted">Ranked by lifetime profit.</p>
+  <div class="table-wrap">
+  <table class="board">
+    <thead><tr><th>#</th><th>Player</th><th class="num">Lifetime profit</th><th class="num">Bankroll</th><th class="num">Spins</th><th class="num">Resets</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr {% if g.user and r.username == g.user.username %}class="me"{% endif %}>
+        <td>{{ loop.index }}</td>
+        <td>{{ r.username }}</td>
+        <td class="num {{ 'pos' if r.lifetime_profit_cents > 0 else ('neg' if r.lifetime_profit_cents < 0 else '') }}">
+          {{ '-' if r.lifetime_profit_cents < 0 else '' }}${{ '%.2f' | format((r.lifetime_profit_cents | abs) / 100) }}</td>
+        <td class="num">${{ '%.2f' | format(r.bankroll_cents / 100) }}</td>
+        <td class="num">{{ '{:,}'.format(r.spins) }}</td>
+        <td class="num">{{ r.resets }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">No players yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

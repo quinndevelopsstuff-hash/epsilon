@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="stats" aria-live="polite">
+  <div class="stat"><span class="label">Bankroll</span><span class="value" id="bankroll">–</span></div>
+  <div class="stat"><span class="label">Lifetime profit</span><span class="value" id="profit">–</span></div>
+  <div class="stat"><span class="label">Spins</span><span class="value" id="spins">–</span></div>
+  <div class="stat"><span class="label">Epsilon</span><span class="value" id="epsilon">–</span></div>
+</section>
+
+<section class="card status-card" id="status-card">
+  <p id="status" class="status">Loading…</p>
+  <button type="button" id="reset-btn" hidden>Reset bankroll to $100</button>
+</section>
+
+<section class="card">
+  <h2>What the agent thinks each machine returns</h2>
+  <p class="muted">Average payout per $1 bet so far. Above the dashed line ($1.00) a machine makes money. The true odds are hidden.</p>
+  <div id="machines" class="machines"></div>
+</section>
+
+<section class="card">
+  <h2>Learning curve</h2>
+  <p class="muted">Return per $1 over the last <span id="window">500</span> spins, as the agent learns.</p>
+  <div class="chart-wrap">
+    <canvas id="curve" role="img" aria-label="Learning curve: rolling return per dollar against spins played"></canvas>
+    <div id="curve-tip" class="tip" hidden></div>
+  </div>
+  <p class="muted small" id="curve-latest"></p>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='game.js') }}" defer></script>
+{% endblock %}

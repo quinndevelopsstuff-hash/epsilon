@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Sign up · Epsilon{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>Sign up</h1>
+  <form method="post" action="{{ url_for('auth.signup') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Username <input name="username" value="{{ username or '' }}" autocomplete="username" required
+      minlength="3" maxlength="20" pattern="[A-Za-z0-9_]{3,20}" autocapitalize="none"
+      title="3 to 20 letters, digits or underscores"></label>
+    <label>Password <input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+    <label>Invite code <input name="invite_code" required autocomplete="off" autocapitalize="characters"></label>
+    <button type="submit">Create account</button>
+  </form>
+  <p class="muted">Already playing? <a href="{{ url_for('auth.login') }}">Log in</a>.</p>
+</section>
+{% endblock %}
