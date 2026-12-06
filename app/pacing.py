@@ -163,6 +163,11 @@ class PacingReport:
     def p90(self) -> float:
         return float(np.percentile(self.clear_minutes, 90))
 
+    @property
+    def reset_share(self) -> float:
+        """Share of runs that pressed Reset at least once."""
+        return sum(1 for r in self.runs if r.resets) / len(self.runs)
+
     def steps(self) -> list[dict]:
         """Per purchase step (the bot's buying order is the same every seed): median minute and incomes."""
         n = min(len(r.purchases) for r in self.runs)
@@ -204,8 +209,8 @@ def format_report(report: PacingReport, cfg: GameConfig) -> str:
     lines.append(f"time to clear Stage 1: median {report.median:.1f} min, "
                  f"p10 {report.p10:.1f}, p90 {report.p90:.1f}  (target: median 36-44, p10-p90 inside 30-52)")
     resets = [r.resets for r in report.runs]
-    lines.append(f"resets per run: median {np.median(resets):.0f}, max {max(resets)}, "
-                 f"runs with any reset: {sum(1 for x in resets if x)}")
+    lines.append(f"runs that used Reset: {report.reset_share:.0%}  "
+                 f"(resets per run: median {np.median(resets):.0f}, mean {np.mean(resets):.1f}, max {max(resets)})")
     lines.append("")
     lines.append("step  upgrade           minute  income after ($/s): expected  measured")
     steps = report.steps()

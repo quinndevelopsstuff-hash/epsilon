@@ -51,6 +51,11 @@ def test_every_cost_follows_the_formula():
         "power": (6, 40), "cpu": (8, 50), "bet": (8, 60), "second_agent": (1, 90), "exploration": (1, 50)}
 
 
+def test_reserve_and_tick_rate():
+    assert ECON.reserve_bets == 50
+    assert ECON.ticks_per_second == 1.15
+
+
 def test_total_to_max_is_about_2000():
     assert abs(total_cost_dollars(ECON) - 2000) <= 5
 
@@ -66,8 +71,8 @@ def test_effects():
 
 @pytest.mark.parametrize("levels, cash, name, reason, message", [
     ({}, 3000, "power", "cash", "Not enough cash"),
-    ({}, 5000, "power", "reserve", "Reserve rule: keep $20 (20 bets)"),            # 50 - 40 = 10 < 20
-    ({"bet": 4}, 7900, "power", "reserve", "Reserve rule: keep $40 (20 bets)"),    # bet $2: 79 - 40 = 39 < 40
+    ({}, 8900, "power", "reserve", "Reserve rule: keep $50 (50 bets)"),            # 89 - 40 = 49 < 50
+    ({"bet": 4}, 13900, "power", "reserve", "Reserve rule: keep $100 (50 bets)"),  # bet $2: 139 - 40 = 99 < 100
     ({"cpu": 2}, 10**6, "cpu", "requires", "Needs Power 1"),
     ({"cpu": 4, "power": 2}, 10**6, "cpu", "requires", "Needs Power 3"),
     ({"power": 2}, 10**6, "second_agent", "requires", "Needs Power 3"),
@@ -81,7 +86,8 @@ def test_refusal_reasons(levels, cash, name, reason, message):
 
 
 def test_allowed_purchases():
-    assert check_purchase(ECON, {}, 6000, "power").ok              # 60 - 40 = 20 = reserve
+    assert check_purchase(ECON, {}, 9000, "power").ok              # 90 - 40 = 50 = reserve
+    assert check_purchase(ECON, {"bet": 4}, 14000, "power").ok     # bet $2: 140 - 40 = 100 = reserve
     assert check_purchase(ECON, {"cpu": 2, "power": 1}, 10**6, "cpu").ok
     assert check_purchase(ECON, {"power": 3}, 10**6, "second_agent").ok
 
@@ -122,7 +128,8 @@ def test_shop_rows_say_why_a_button_is_disabled(app, client):
     assert rows["cpu"]["can_buy"] and rows["cpu"]["next_cost"] == 50
     assert rows["power"]["can_buy"]
     assert not rows["second_agent"]["can_buy"] and rows["second_agent"]["message"] == "Needs Power 3"
-    assert rows["bet"]["can_buy"]  # $100 - $60 leaves $40, above the $20 reserve
+    assert rows["cpu"]["can_buy"]                                # $100 - $50 leaves $50: exactly the reserve
+    assert not rows["bet"]["can_buy"] and rows["bet"]["reason"] == "reserve"  # $100 - $60 leaves $40 < $50
 
 
 def test_second_agent_plays_in_parallel(app, client):
@@ -194,12 +201,12 @@ def test_two_purchases_at_once_cannot_spend_the_same_cash(app, client, monkeypat
     signup(client)
     path = app.config["DB_PATH"]
     conn = db.connect(path)
-    set_cash(conn, 9000)  # $90: CPU ($50) leaves $40 >= $20 reserve; a second CPU-level buy can't fit
+    # $120: CPU ($50) or Bet ($60) alone leaves at least the $50 reserve; both together can't fit.
     set_levels(conn, power=1)
     # Take the in-process lock out of the picture: SQLite's BEGIN IMMEDIATE must be enough on its own.
     monkeypatch.setattr(game, "game_lock", contextlib.nullcontext())
     for attempt in range(10):
-        set_cash(conn, 9000)
+        set_cash(conn, 12000)
         conn.execute("DELETE FROM upgrades WHERE name IN ('cpu', 'bet')")
         barrier = threading.Barrier(2)
         results = []
@@ -224,14 +231,14 @@ def test_two_purchases_at_once_cannot_spend_the_same_cash(app, client, monkeypat
         cash = conn.execute("SELECT bankroll_cents FROM players").fetchone()[0]
         bought = shop.load_levels(conn, 1)
         spent = 5000 * bought.get("cpu", 0) + 6000 * bought.get("bet", 0)
-        assert cash == 9000 - spent and cash >= 0 and spent in (5000, 6000)
+        assert cash == 12000 - spent and cash >= 0 and spent in (5000, 6000)
 
 
 def test_concurrent_api_buys(app, client):
     """The same race through the HTTP API with two browser sessions of one player."""
     signup(client)
     conn = db.connect(app.config["DB_PATH"])
-    set_cash(conn, 9000)
+    set_cash(conn, 12000)
     set_levels(conn, power=1)
     from .conftest import login
     other = app.test_client()
@@ -251,4 +258,4 @@ def test_concurrent_api_buys(app, client):
         t.join()
     assert sorted(codes) == [200, 409]
     cash = conn.execute("SELECT bankroll_cents FROM players").fetchone()[0]
-    assert cash in (4000, 3000)
+    assert cash in (7000, 6000)

@@ -31,7 +31,7 @@
     <h2>Upgrade shop</h2>
     <span class="muted small" id="bet-line"></span>
   </div>
-  <p class="muted small">Upgrades are paid from your bankroll. A purchase must leave at least 20 bets in reserve. Upgrades are kept if you reset.</p>
+  <p class="muted small">Upgrades are paid from your bankroll. A purchase must leave at least {{ reserve_bets }} bets in reserve. Upgrades are kept if you reset.</p>
   <p class="soon" id="shop-soon" {% if not stage1.cleared %}hidden{% endif %}>Stage 2 coming soon</p>
   <div id="shop" class="shop"></div>
 </section>

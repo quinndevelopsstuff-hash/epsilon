@@ -74,7 +74,7 @@ It asks for the new password twice without echoing it. Their existing sessions a
 
 - Five machines. Each has a hidden win chance and payout, set in `app/machines.json`. Machine 5 is the only one that pays back more than you bet ($1.155 per $1), and it also has the biggest swings.
 - Each agent explores a random machine with probability epsilon and otherwise plays the machine with the best average so far. Epsilon starts at 0.50, decays by ×0.9995 per spin, and never drops below the exploration floor (0.05 unless you change it).
-- The server ticks 0.9 times a second (times `GAME_SPEED`). Each tick, each agent plays 1 spin plus 0.5 per CPU level; fractions carry over to the next tick. Players start with $100 and $1 bets.
+- The server ticks 1.15 times a second (times `GAME_SPEED`). Each tick, each agent plays 1 spin plus 0.5 per CPU level; fractions carry over to the next tick. Players start with $100 and $1 bets.
 - When the bankroll can't cover a bet, the agents stop and the page offers a Reset button, which restores $100 and adds one to your reset count. Agents keep what they learned and upgrades are kept.
 
 ### Upgrade shop (Stage 1)
@@ -89,7 +89,7 @@ Upgrades are bought from the bankroll, so buying one leaves less for the agents 
 | Second agent | 1 | $90 | A second agent plays in parallel and learns on its own | Power 3 |
 | Exploration tuning | 1 | $50 | A slider for the exploration floor (0.01 to 0.30) | |
 
-Everything costs $2,000 in total. A purchase is refused if it would leave less than 20 bets in the bankroll (the reserve rule), and each disabled Buy button says why. **Stage 1 is cleared** when every upgrade is maxed; the game page shows your time and "Stage 2 coming soon".
+Everything costs $2,000 in total. A purchase is refused if it would leave less than 50 bets in the bankroll (the reserve rule: $50 at a $1 bet, $150 at $3), and each disabled Buy button says why. So with a fresh $100 you can only spend $50 at first, which makes it much less likely that a still-learning agent goes broke. **Stage 1 is cleared** when every upgrade is maxed; the game page shows your time and "Stage 2 coming soon".
 
 ### Active and away play
 

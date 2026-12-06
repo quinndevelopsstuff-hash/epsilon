@@ -201,87 +201,95 @@ Faster decay (0.999 or 0.998), a lower floor (0.02) and a lower starting epsilon
 
 ### Stage 1 shop (as tuned)
 
-Costs and the 1.15 growth are as specified: level n + 1 costs `round(base x 1.15^n)`. The CPU effect changed in tuning (spins per tick and the tick rate); the rest are as specified.
+Costs and the 1.15 growth are as specified: level n + 1 costs `round(base x 1.15^n)`. The CPU effect and the tick rate changed in tuning, and the reserve rule was raised to 50 bets (Dec 6, 2026); everything else is as specified.
 
 | Upgrade | Levels | Costs per level | Total | Effect | Requirement |
 | --- | --- | --- | --- | --- | --- |
 | Power | 6 | $40, 46, 53, 61, 70, 80 | $350 | CPU can reach level 2 + Power | None |
-| CPU | 8 | $50, 57, 66, 76, 87, 101, 116, 133 | $686 | **Spins per tick = 1 + 0.5 x CPU level** (0.9 to 4.5 spins a second per agent) | CPU level at most 2 + Power |
+| CPU | 8 | $50, 57, 66, 76, 87, 101, 116, 133 | $686 | **Spins per tick = 1 + 0.5 x CPU level** (1.15 to 5.75 spins a second per agent) | CPU level at most 2 + Power |
 | Bet size | 8 | $60, 69, 79, 91, 105, 121, 139, 160 | $824 | Bet = $1.00 x (1 + 0.25 x level): $1.00 to $3.00 | None |
 | Second agent | 1 | $90 | $90 | A second agent plays in parallel, sharing the cash | Power 3 |
 | Exploration tuning | 1 | $50 | $50 | Slider for the exploration floor, 0.01 to 0.30 (default 0.05) | None |
 | **Total** | | | **$2,000** | | |
 
-Tuned values (`app/economy.json`):
+Current values (`app/economy.json`):
 
-| Tunable | Brief's starting guess | Tuned |
-| --- | --- | --- |
-| Tick rate | 1 tick a second | **0.9 ticks a second** |
-| Spins per tick | 3 + CPU level | **1 + 0.5 x CPU level** |
-| Bet per level | $1.00 x (1 + 0.25 x level) | unchanged |
+| Setting | Phase 2 brief | First tuning | Now (Dec 6, 2026) |
+| --- | --- | --- | --- |
+| Tick rate | 1 tick a second | 0.9 ticks a second | **1.15 ticks a second** |
+| Spins per tick | 3 + CPU level | 1 + 0.5 x CPU level | 1 + 0.5 x CPU level |
+| Bet per level | $1.00 x (1 + 0.25 x level) | unchanged | unchanged |
+| Reserve rule | 20 x current bet | 20 x current bet | **50 x current bet** |
 
-Purchases are refused, in this order, when the upgrade is maxed, a requirement isn't met ("Needs Power N"), cash is short, or cash afterwards would be below 20 times the current bet.
+Purchases are refused, in this order, when the upgrade is maxed, a requirement isn't met ("Needs Power N"), cash is short, or cash afterwards would be below 50 times the current bet. A new player with $100 can therefore spend only $50 at first: CPU 1 is the only affordable upgrade that keeps the reserve.
 
 ### Pacing bot report
 
-`python -m app.pacing`: 100 seeds, a new player at active-play speed through the real game code. The bot buys the upgrade with the best payback (expected extra income per dollar, with Power valued by what it unlocks) among those whose requirements are met. It waits for cash and the reserve rule rather than buying a worse upgrade sooner, sets the floor to 0.01 once it owns the slider, and presses Reset as soon as it goes broke. Its buying order turns out to be the same on every seed. `tests/test_pacing.py` fails if the median leaves 36-44 minutes or the 10th-90th percentile leaves 30-52.
+`python -m app.pacing`: a new player at active-play speed through the real game code. The bot buys the upgrade with the best payback (expected extra income per dollar, with Power valued by what it unlocks) among those whose requirements are met. It waits for cash and the reserve rule rather than buying a worse upgrade sooner, sets the floor to 0.01 once it owns the slider, and presses Reset as soon as it goes broke. Its buying order is the same on every seed. `tests/test_pacing.py` fails if the median leaves 36-44 minutes, the 10th-90th percentile leaves 30-52, or more than half the runs use Reset.
 
-**Before** (the brief's starting guesses: 1 tick/s, 3 + CPU spins per tick):
+| Settings | Seeds | Median (min) | p10-p90 (min) | Runs that used Reset | Resets per run: mean, max |
+| --- | --- | --- | --- | --- | --- |
+| Brief's starting guesses (1 tick/s, 3 + CPU spins, 20-bet reserve) | 0-99 | 15.5 | 13.3-19.2 | 93% | median 3, max 11 |
+| First tuning (0.9 ticks/s, 1 + 0.5 x CPU, 20-bet reserve) | 0-99 | 41.1 | 34.3-49.1 | 95% | 2.8, 10 |
+| | 100-399 | 40.3 | 33.5-49.8 | 94% | 3.5, 36 |
+| **Now (1.15 ticks/s, 1 + 0.5 x CPU, 50-bet reserve)** | **0-99** | **39.9** | **33.9-48.4** | **35%** | **0.5, 3** |
+| | **100-399** | **40.5** | **33.8-50.5** | **38%** | **0.7, 32** |
+
+Target: median 36-44 minutes, 10th-90th percentile inside 30-52.
+
+Current report, seeds 0-99:
 
 ```
-time to clear Stage 1: median 15.5 min, p10 13.3, p90 19.2
-resets per run: median 3, max 11, runs with any reset: 93
-```
+ticks/s 1.15 | spins/tick per agent = 1 + 0.5 x CPU | bet = $1.00 + $0.25 x level
 
-**After** (0.9 ticks/s, 1 + 0.5 x CPU spins per tick):
-
-```
-time to clear Stage 1: median 41.1 min, p10 34.3, p90 49.1  (target: median 36-44, p10-p90 inside 30-52)
-resets per run: median 3, max 10, runs with any reset: 95
-held-out seeds 100-399: median 40.3 min, p10 33.5, p90 49.8
+100 seeds, 100 cleared Stage 1 within 4 hours
+time to clear Stage 1: median 39.9 min, p10 33.9, p90 48.4  (target: median 36-44, p10-p90 inside 30-52)
+runs that used Reset: 35%  (resets per run: median 0, mean 0.5, max 3)
 
 step  upgrade           minute  income after ($/s): expected  measured
-   1  cpu 1                0.0                         0.20      0.07
-   2  cpu 2                5.4                         0.26      0.16
-   3  bet 1               10.7                         0.33      0.17
-   4  bet 2               14.6                         0.39      0.37
-   5  power 1             16.4                         0.39      0.38
-   6  cpu 3               19.9                         0.49      0.50
-   7  bet 3               22.6                         0.57      0.69
-   8  power 2             24.1                         0.57      0.70
-   9  power 3             25.9                         0.57      0.64
-  10  second_agent 1      28.6                         1.14      0.63
-  11  cpu 4               30.2                         1.37      0.94
-  12  cpu 5               31.5                         1.60      1.20
-  13  bet 4               33.0                         1.83      1.40
-  14  bet 5               34.4                         2.06      1.81
-  15  exploration 1       35.1                         2.17      1.84
-  16  bet 6               36.1                         2.41      2.22
-  17  power 4             36.5                         2.41      2.71
-  18  cpu 6               37.2                         2.75      2.91
-  19  bet 7               37.7                         3.03      2.96
-  20  power 5             38.4                         3.03      3.18
-  21  cpu 7               39.1                         3.41      3.30
-  22  bet 8               40.1                         3.72      4.31
-  23  power 6             40.6                         3.72      4.03
-  24  cpu 8               41.1                         4.13       n/a
+   1  cpu 1                0.0                         0.25      0.10
+   2  cpu 2                7.7                         0.33      0.23
+   3  bet 1               12.6                         0.42      0.41
+   4  bet 2               17.5                         0.50      0.53
+   5  power 1             19.5                         0.50      0.55
+   6  cpu 3               21.5                         0.63      0.69
+   7  bet 3               23.1                         0.73      0.81
+   8  power 2             25.0                         0.73      0.83
+   9  power 3             26.1                         0.73      0.71
+  10  second_agent 1      28.4                         1.46      0.91
+  11  cpu 4               30.4                         1.75      1.30
+  12  cpu 5               31.6                         2.04      1.83
+  13  bet 4               32.8                         2.34      2.28
+  14  bet 5               34.1                         2.63      2.98
+  15  exploration 1       34.6                         2.77      2.68
+  16  bet 6               35.4                         3.08      3.16
+  17  power 4             36.0                         3.08      3.41
+  18  cpu 6               36.6                         3.52      3.45
+  19  bet 7               37.1                         3.87      4.30
+  20  power 5             37.7                         3.87      4.33
+  21  cpu 7               38.0                         4.36      4.67
+  22  bet 8               38.9                         4.75      5.51
+  23  power 6             39.3                         4.75      5.44
+  24  cpu 8               39.9                         5.28       n/a
 ```
 
-"Expected" is steady-state income once the agents have found machine 5. "Measured" is what the bot actually earned between that purchase and the next; it trails while an agent is still learning (most visibly after the second agent arrives) and can run ahead on lucky streaks. Average income over Stage 1 is about $0.81/s ($2,000 over 41 minutes), close to the design's $0.83/s.
+"Expected" is steady-state income once the agents have found machine 5. "Measured" is what the bot actually earned between that purchase and the next; it trails while an agent is still learning (most visibly after the second agent arrives) and can run ahead on lucky streaks. Average income over Stage 1 is about $0.84/s ($2,000 over 39.9 minutes), matching the design's $0.83/s.
 
-Other values I tried, all at 100 seeds (median, p10-p90 in minutes): tick rate 0.4 with 3 + CPU spins: 38.7 (33.3-47.9). 1 + 0.5 x CPU at 1 tick/s: 37.0 (30.9-44.2). 1 + 0.45 x CPU at 1 tick/s: 38.7 (33.0-48.7). 0.8 + 0.5 x CPU: 40.3 (32.1-49.8). 1 + 0.75 x CPU: 28.5 (23.7-35.5). 1 + CPU: 24.0 (18.7-28.8). I picked 1 + 0.5 x CPU at 0.9 ticks/s because it keeps the formula simple, keeps bets as specified, and is centred on the target on held-out seeds.
+**The slow tail.** A few runs take far longer than the rest. On seeds 100-399, 5 of 300 took over an hour, and seed 196 took 211 minutes with 32 resets. In those runs the first agent settles on the wrong machine and never recovers: seed 196's agent spent 7,000+ spins on machine 3, with its estimate for machine 5 stuck at $0.87 (true $1.155) after 319 tries. This is the roughly 7% of agents that don't find machine 5 within 5,000 spins (the Phase 1 balance tests allow up to 15%). It isn't caused by the reserve change: the same seed took 114 minutes with 36 resets at the old settings. It's slower now because Reset no longer tops it up as often. Such a player earns money only from exploration and the second agent until the second agent learns. A later upgrade could help them (for example, resetting an agent's memory), but nothing in Stage 1 does.
 
-### Open issue: Reset is free money
+Other values tried in the first tuning, all at 100 seeds with a 20-bet reserve (median, p10-p90 in minutes): tick rate 0.4 with 3 + CPU spins: 38.7 (33.3-47.9). 1 + 0.5 x CPU at 1 tick/s: 37.0 (30.9-44.2). 1 + 0.45 x CPU at 1 tick/s: 38.7 (33.0-48.7). 0.8 + 0.5 x CPU: 40.3 (32.1-49.8). 1 + 0.75 x CPU: 28.5 (23.7-35.5). 1 + CPU: 24.0 (18.7-28.8).
 
-The bot goes broke and presses Reset in 95 of 100 runs (median 3 times, about $300 of free cash, 15% of Stage 1's spend). The 20-bet reserve lets it spend down to $20 while its first agent is still exploring at epsilon 0.3-0.5, and a run of losses then empties the bankroll. Reset restores $100 and costs nothing but a click, so spending to the reserve and resetting is the fastest way through Stage 1. The pacing numbers above include it, so a player who avoids busting will be slower than the bot.
+### Resolved: Reset was free money (Dec 6, 2026)
 
-The reserve rule is fixed by the brief, so I left it. What stricter rules would do (100 seeds, everything else as tuned):
+With a 20-bet reserve the bot went broke and pressed Reset in 95 of 100 runs (median 3 times, about $300 of free cash, 15% of Stage 1's spend). The reserve let it spend down to $20 while its first agent was still exploring, a run of losses emptied the bankroll, and Reset restored $100 for free. So spending to the reserve and resetting was the fastest way through Stage 1, and a player who avoided busting was slower than the bot.
 
-| Change | Median | p10-p90 | Runs with a reset | Resets per run (mean) |
+What a stricter reserve does (100 seeds, everything else as in the first tuning):
+
+| Change | Median | p10-p90 | Runs that used Reset | Resets per run (mean) |
 | --- | --- | --- | --- | --- |
-| None (as built: 20 bets) | 41.1 | 34.3-49.1 | 95 | 2.8 |
-| Reserve 50 bets | 51.0 | 43.3-61.8 | 35 | 0.5 |
-| Reserve 80 bets | 59.7 | 49.3-83.0 | 11 | 0.1 |
-| **Reserve 50 bets and 1.15 ticks/s** | **39.9** | **33.9-48.4** | **35** | **0.5** |
+| None (20 bets, 0.9 ticks/s) | 41.1 | 34.3-49.1 | 95% | 2.8 |
+| Reserve 50 bets | 51.0 | 43.3-61.8 | 35% | 0.5 |
+| Reserve 80 bets | 59.7 | 49.3-83.0 | 11% | 0.1 |
+| **Reserve 50 bets and 1.15 ticks/s (adopted)** | **39.9** | **33.9-48.4** | **35%** | **0.5** |
 
-Proposal: raise the reserve to 50 bets and the tick rate to 1.15/s (the last row), which keeps Stage 1 on target with far fewer resets. Other options: make Reset cost something (for example restore $50, or charge a cooldown), or count resets on the Stage 1 leaderboard. These need a decision before Stage 2, since bigger bets make the free $100 matter less but busts more likely.
+The reserve is now 50 bets and the tick rate 1.15 a second. Resets still happen in about a third of runs, almost all once or twice early on, while the first agent is learning; the pacing numbers include them. If they should go further, the options are making Reset cost something (for example restore $50, or a cooldown) or counting resets on the Stage 1 leaderboard.

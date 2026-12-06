@@ -13,6 +13,8 @@ def test_stage1_pacing_over_100_seeds():
     assert np.isfinite(report.clear_minutes).all(), "every seed should clear Stage 1"
     assert 36 <= report.median <= 44, report.median
     assert report.p10 >= 30 and report.p90 <= 52, (report.p10, report.p90)
+    # The 50-bet reserve keeps most runs from going broke (it was 95% of runs with a 20-bet reserve).
+    assert report.reset_share <= 0.5, report.reset_share
 
 
 def test_bot_only_makes_legal_purchases():

@@ -1,13 +1,13 @@
 {
-  "_comment": "Stage 1 economy. Check pacing with: python -m app.pacing. Tunable: ticks_per_second, base_spins_per_tick, spins_per_cpu_level, base_bet_cents, bet_step_cents. Fixed: upgrade costs, cost_growth, reserve_bets.",
-  "ticks_per_second": 0.9,
+  "_comment": "Stage 1 economy. Check pacing with: python -m app.pacing. Tunable: ticks_per_second, base_spins_per_tick, spins_per_cpu_level, base_bet_cents, bet_step_cents. Fixed: upgrade costs, cost_growth. reserve_bets is a design rule (50 bets since Dec 6, 2026).",
+  "ticks_per_second": 1.15,
   "base_spins_per_tick": 1,
   "spins_per_cpu_level": 0.5,
   "base_bet_cents": 100,
   "bet_step_cents": 25,
   "starting_bankroll_cents": 10000,
   "cost_growth": 1.15,
-  "reserve_bets": 20,
+  "reserve_bets": 50,
   "upgrades": [
     {"name": "power",        "label": "Power",              "max_level": 6, "base_cost": 40},
     {"name": "cpu",          "label": "CPU",                "max_level": 8, "base_cost": 50},

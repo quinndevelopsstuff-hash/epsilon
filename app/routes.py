@@ -66,7 +66,8 @@ def player_state(player_id: int, welcome: dict | None = None) -> dict:
 def index():
     row = g.db.execute("SELECT stage1_seconds FROM players WHERE id = ?", (g.user["id"],)).fetchone()
     return render_template("index.html", stage1={"cleared": row["stage1_seconds"] is not None,
-                                                  "seconds": row["stage1_seconds"]})
+                                                  "seconds": row["stage1_seconds"]},
+                           reserve_bets=current_app.config["GAME"].econ.reserve_bets)
 
 
 @bp.route("/api/state")

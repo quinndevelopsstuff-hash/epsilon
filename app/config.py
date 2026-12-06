@@ -55,7 +55,7 @@ class Economy:
     """Stage 1 economy. The pacing bot (python -m app.pacing) checks these numbers.
 
     Tunable for pacing: ticks_per_second, base_spins_per_tick, spins_per_cpu_level, base_bet_cents,
-    bet_step_cents. Fixed by design: upgrade costs, cost_growth, reserve_bets.
+    bet_step_cents. Fixed by design: upgrade costs, cost_growth. reserve_bets is a design rule (50 bets).
     """
     upgrades: tuple[Upgrade, ...]
     ticks_per_second: float = 1.0
@@ -65,7 +65,7 @@ class Economy:
     bet_step_cents: int = 25
     starting_bankroll_cents: int = 10000
     cost_growth: float = 1.15
-    reserve_bets: int = 20            # a purchase must leave cash >= reserve_bets * current bet
+    reserve_bets: int = 50            # a purchase must leave cash >= reserve_bets * current bet
     cpu_cap_over_power: int = 2       # CPU level <= this + Power level
     second_agent_power: int = 3       # Power level needed for the second agent
     explore_floor_min: float = 0.01

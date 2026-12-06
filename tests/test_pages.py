@@ -75,3 +75,8 @@ def test_format_mmss():
     from app import format_mmss
     assert format_mmss(0) == "0:00" and format_mmss(59.6) == "1:00" and format_mmss(2468.4) == "41:08"
     assert format_mmss(3725) == "62:05"
+
+
+def test_game_page_states_the_reserve_rule(client):
+    signup(client)
+    assert "at least 50 bets in reserve" in client.get("/").get_data(as_text=True)
