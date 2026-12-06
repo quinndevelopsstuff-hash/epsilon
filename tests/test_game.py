@@ -11,10 +11,19 @@ from .conftest import signup
 CFG = load_game_config()
 
 
-def test_machine_returns_match_the_brief():
-    returns = [round(m.win_chance * m.payout, 2) for m in CFG.machines]
-    assert returns == [0.88, 0.91, 0.94, 0.97, 1.04]
-    assert max(range(5), key=lambda i: returns[i]) == 4
+def _sd(m):
+    return m.payout * (m.win_chance * (1 - m.win_chance)) ** 0.5
+
+
+def test_machine_rules():
+    """Machine 5 is the only machine that returns more than $1 per $1; the others return 0.85-0.97.
+    Machine 5 also has the biggest swings, but far less extreme than Phase 1's original 8% x 13.0 (sd 3.53)."""
+    *others, five = CFG.machines
+    assert five.win_chance * five.payout > 1.0
+    for m in others:
+        assert 0.85 <= m.win_chance * m.payout <= 0.97, m
+    assert all(_sd(five) > _sd(m) for m in others)
+    assert _sd(five) < 2.5
 
 
 def test_play_stops_when_bankroll_cannot_cover_a_bet():

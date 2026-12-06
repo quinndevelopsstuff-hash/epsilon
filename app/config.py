@@ -48,7 +48,7 @@ class GameConfig:
     spins_per_tick: int = 10
     starting_bankroll_cents: int = 10000
     # Epsilon-greedy schedule.
-    epsilon_start: float = 0.30
+    epsilon_start: float = 0.50
     epsilon_decay: float = 0.9995
     epsilon_min: float = 0.05
     # Learning curve: rolling window and how often to record a point.
@@ -64,11 +64,16 @@ class GameConfig:
 def load_game_config(path: Path = Path(__file__).with_name("machines.json")) -> GameConfig:
     data = json.loads(path.read_text())
     machines = tuple(Machine(int(m["id"]), float(m["win_chance"]), float(m["payout"])) for m in data["machines"])
+    agent = data.get("agent", {})
+    defaults = GameConfig(machines=machines)
     return GameConfig(
         machines=machines,
         bet_cents=int(data.get("bet_cents", 100)),
         spins_per_tick=int(data.get("spins_per_tick", 10)),
         starting_bankroll_cents=int(data.get("starting_bankroll_cents", 10000)),
+        epsilon_start=float(agent.get("epsilon_start", defaults.epsilon_start)),
+        epsilon_decay=float(agent.get("epsilon_decay", defaults.epsilon_decay)),
+        epsilon_min=float(agent.get("epsilon_min", defaults.epsilon_min)),
     )
 
 

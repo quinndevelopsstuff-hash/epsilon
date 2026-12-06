@@ -1,13 +1,18 @@
 {
-  "_comment": "Hidden slot machine odds. The agent never reads these; it only sees payouts. Return per $1 = win_chance * payout.",
+  "_comment": "Hidden slot machine odds. The agent never reads these; it only sees payouts. Return per $1 = win_chance * payout. Check balance with: python -m app.balance",
   "bet_cents": 100,
   "spins_per_tick": 10,
   "starting_bankroll_cents": 10000,
   "machines": [
-    {"id": 1, "win_chance": 0.40, "payout": 2.2},
-    {"id": 2, "win_chance": 0.26, "payout": 3.5},
-    {"id": 3, "win_chance": 0.20, "payout": 4.7},
-    {"id": 4, "win_chance": 0.10, "payout": 9.7},
-    {"id": 5, "win_chance": 0.08, "payout": 13.0}
-  ]
+    {"id": 1, "win_chance": 0.55, "payout": 1.60},
+    {"id": 2, "win_chance": 0.48, "payout": 1.87},
+    {"id": 3, "win_chance": 0.40, "payout": 2.30},
+    {"id": 4, "win_chance": 0.35, "payout": 2.65},
+    {"id": 5, "win_chance": 0.35, "payout": 3.30}
+  ],
+  "agent": {
+    "epsilon_start": 0.50,
+    "epsilon_decay": 0.9995,
+    "epsilon_min": 0.05
+  }
 }

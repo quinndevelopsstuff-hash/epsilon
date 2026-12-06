@@ -54,7 +54,7 @@ class EpsilonGreedyAgent(Agent):
     def __init__(
         self,
         n_arms: int,
-        epsilon: float = 0.30,
+        epsilon: float = 0.50,
         decay: float = 0.9995,
         min_epsilon: float = 0.05,
         rng: np.random.Generator | None = None,

@@ -25,7 +25,7 @@ def test_signup_and_play(client):
     state = client.get("/api/state").get_json()
     assert state["username"] == "alice"
     assert state["bankroll"] == 100.0 and state["spins"] == 0
-    assert state["epsilon"] == 0.30 and len(state["machines"]) == 5
+    assert state["epsilon"] == 0.50 and len(state["machines"]) == 5
 
 
 def test_username_unique_ignoring_case(client):

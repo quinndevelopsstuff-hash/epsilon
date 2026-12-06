@@ -2,6 +2,7 @@ import numpy as np
 
 from app.agents import EpsilonGreedyAgent, agent_from_state
 from app.config import load_game_config
+from app.balance import evaluate
 from app.game import new_agent, play
 
 CFG = load_game_config()
@@ -16,10 +17,11 @@ def run(seed, spins):
 
 
 def test_epsilon_schedule():
-    agent = EpsilonGreedyAgent(5, seed=0)
-    assert agent.epsilon == 0.30
+    agent = new_agent(CFG, np.random.default_rng(0))
+    assert (CFG.epsilon_start, CFG.epsilon_decay, CFG.epsilon_min) == (0.50, 0.9995, 0.05)
+    assert agent.epsilon == 0.50
     agent.update(0, 1.0)
-    assert np.isclose(agent.epsilon, 0.30 * 0.9995)
+    assert np.isclose(agent.epsilon, 0.50 * 0.9995)
     for _ in range(20000):
         agent.update(0, 1.0)
     assert agent.epsilon == 0.05
@@ -54,10 +56,13 @@ def test_favors_machine_5_with_fixed_seed():
     assert (last == MACHINE_5).mean() > 0.8
 
 
-def test_machine_5_is_the_most_common_final_choice():
-    """Machine 5 pays best but is noisy, so it doesn't win every run; it should win more runs than any other."""
-    picks = np.zeros(len(CFG.machines), dtype=int)
-    for seed in range(100):
-        agent, _ = run(seed, 5000)
-        picks[agent.greedy_action()] += 1
-    assert picks.argmax() == MACHINE_5, picks
+def test_balance_over_100_seeds():
+    """Balance targets, under real game rules (start at $100, stop when broke), seeds 0-99, 5,000 spins:
+    the agent ends up preferring machine 5 in at least 85% of seeds, and finishes above
+    the starting bankroll in at least 70%. Run `python -m app.balance` to see the full report.
+    """
+    report = evaluate(CFG, seeds=100, spins=5000)
+    assert report.prefers_5 >= 0.85, report
+    assert report.above_start >= 0.70, report
+    assert report.not_broke >= report.above_start
+    assert int(np.argmax(report.final_choice)) == MACHINE_5

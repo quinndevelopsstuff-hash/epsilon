@@ -72,8 +72,8 @@ It asks for the new password twice without echoing it. Their existing sessions a
 
 ## How the game works
 
-- Five machines. Each has a hidden win chance and payout, set in `app/machines.json`. Machine 5 has the best return ($1.04 per $1) but wins only 8% of the time, so it's the hardest to spot.
-- Each player's agent explores a random machine with probability epsilon and otherwise plays the machine with the best average so far. Epsilon starts at 0.30, decays by ×0.9995 per spin, and never drops below 0.05.
+- Five machines. Each has a hidden win chance and payout, set in `app/machines.json`. Machine 5 is the only one that pays back more than you bet ($1.155 per $1), and it also has the biggest swings.
+- Each player's agent explores a random machine with probability epsilon and otherwise plays the machine with the best average so far. Epsilon starts at 0.50, decays by ×0.9995 per spin, and never drops below 0.05.
 - The server ticks once per second (divided by `GAME_SPEED`). Each tick, every agent plays 10 spins at $1. Players start with $100. When the bankroll can't cover a bet, the agent stops and the page offers a Reset button, which restores $100 and adds one to your reset count. The agent keeps what it learned.
 - The leaderboard ranks players by lifetime profit.
 
@@ -81,7 +81,10 @@ It asks for the new password twice without echoing it. Their existing sessions a
 
 ```bash
 .venv/bin/pytest
+.venv/bin/python -m app.balance     # balance report: 100 seeds x 5,000 spins
 ```
+
+If you change `app/machines.json`, run the balance report. The targets and before/after numbers are in [`docs/DESIGN.md`](docs/DESIGN.md#slot-balance-tuned-dec-6-2026).
 
 Layout:
 
@@ -96,6 +99,7 @@ app/
   db.py                 SQLite schema
   agents.py             Agent interface + EpsilonGreedyAgent
   game.py               spins, tick loop, reset
+  balance.py            balance report across seeds
   auth.py               signup / login / logout
   security.py           CSRF, rate limiting, proxy handling, headers
   routes.py             pages and /api
