@@ -37,40 +37,109 @@ class Machine:
     payout: float
 
     @property
-    def payout_cents_per_dollar(self) -> int:
-        return round(self.payout * 100)
+    def expected_return(self) -> float:
+        """True return per $1 bet."""
+        return self.win_chance * self.payout
+
+
+@dataclass(frozen=True)
+class Upgrade:
+    name: str
+    label: str
+    max_level: int
+    base_cost: int  # dollars; level n+1 costs round(base_cost * cost_growth ** n)
+
+
+@dataclass(frozen=True)
+class Economy:
+    """Stage 1 economy. The pacing bot (python -m app.pacing) checks these numbers.
+
+    Tunable for pacing: ticks_per_second, base_spins_per_tick, spins_per_cpu_level, base_bet_cents,
+    bet_step_cents. Fixed by design: upgrade costs, cost_growth, reserve_bets.
+    """
+    upgrades: tuple[Upgrade, ...]
+    ticks_per_second: float = 1.0
+    base_spins_per_tick: float = 3.0
+    spins_per_cpu_level: float = 1.0
+    base_bet_cents: int = 100
+    bet_step_cents: int = 25
+    starting_bankroll_cents: int = 10000
+    cost_growth: float = 1.15
+    reserve_bets: int = 20            # a purchase must leave cash >= reserve_bets * current bet
+    cpu_cap_over_power: int = 2       # CPU level <= this + Power level
+    second_agent_power: int = 3       # Power level needed for the second agent
+    explore_floor_min: float = 0.01
+    explore_floor_max: float = 0.30
+    away_speed: float = 0.5           # away players' agents play at this fraction of full speed
+    active_window_seconds: float = 120.0
+    catchup_cap_seconds: float = 8 * 3600.0
+
+    def upgrade(self, name: str) -> Upgrade:
+        for u in self.upgrades:
+            if u.name == name:
+                return u
+        raise KeyError(name)
+
+    @property
+    def tick_seconds(self) -> float:
+        """Game seconds per tick."""
+        return 1.0 / self.ticks_per_second
 
 
 @dataclass(frozen=True)
 class GameConfig:
     machines: tuple[Machine, ...]
-    bet_cents: int = 100
-    spins_per_tick: int = 10
+    economy: Economy | None = None
+    bet_cents: int = 100                  # base bet, before Bet size upgrades
     starting_bankroll_cents: int = 10000
     # Epsilon-greedy schedule.
     epsilon_start: float = 0.50
     epsilon_decay: float = 0.9995
-    epsilon_min: float = 0.05
+    epsilon_min: float = 0.05             # default exploration floor
     # Learning curve: rolling window and how often to record a point.
     rolling_window: int = 500
     curve_every_spins: int = 100
     curve_max_points: int = 600
 
-    def payout_cents(self, machine_index: int) -> int:
+    @property
+    def econ(self) -> Economy:
+        assert self.economy is not None, "GameConfig loaded without an economy"
+        return self.economy
+
+    def payout_cents(self, machine_index: int, bet_cents: int | None = None) -> int:
         """Cents paid on a win at this machine for one bet (bet included)."""
-        return round(self.machines[machine_index].payout * self.bet_cents)
+        return round(self.machines[machine_index].payout * (bet_cents or self.bet_cents))
+
+    @property
+    def best_return(self) -> float:
+        return max(m.expected_return for m in self.machines)
+
+    @property
+    def mean_return(self) -> float:
+        return sum(m.expected_return for m in self.machines) / len(self.machines)
 
 
-def load_game_config(path: Path = Path(__file__).with_name("machines.json")) -> GameConfig:
+HERE = Path(__file__).resolve().parent
+
+
+def load_economy(path: Path = HERE / "economy.json") -> Economy:
+    data = json.loads(path.read_text())
+    upgrades = tuple(Upgrade(u["name"], u["label"], int(u["max_level"]), int(u["base_cost"])) for u in data["upgrades"])
+    fields = {k: v for k, v in data.items() if k not in ("upgrades",) and not k.startswith("_")}
+    return Economy(upgrades=upgrades, **fields)
+
+
+def load_game_config(path: Path = HERE / "machines.json", economy_path: Path = HERE / "economy.json") -> GameConfig:
     data = json.loads(path.read_text())
     machines = tuple(Machine(int(m["id"]), float(m["win_chance"]), float(m["payout"])) for m in data["machines"])
     agent = data.get("agent", {})
+    econ = load_economy(economy_path)
     defaults = GameConfig(machines=machines)
     return GameConfig(
         machines=machines,
-        bet_cents=int(data.get("bet_cents", 100)),
-        spins_per_tick=int(data.get("spins_per_tick", 10)),
-        starting_bankroll_cents=int(data.get("starting_bankroll_cents", 10000)),
+        economy=econ,
+        bet_cents=econ.base_bet_cents,
+        starting_bankroll_cents=econ.starting_bankroll_cents,
         epsilon_start=float(agent.get("epsilon_start", defaults.epsilon_start)),
         epsilon_decay=float(agent.get("epsilon_decay", defaults.epsilon_decay)),
         epsilon_min=float(agent.get("epsilon_min", defaults.epsilon_min)),

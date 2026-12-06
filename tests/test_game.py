@@ -1,14 +1,17 @@
 import json
+import time
+from dataclasses import replace
 
 import numpy as np
 
 from app import db
 from app.config import load_game_config
-from app.game import Ticker, play, reset_bankroll, tick, new_agent
+from app.game import Ticker, new_agent, play, reset_bankroll, tick
 
-from .conftest import signup
+from .conftest import csrf_from, signup
 
 CFG = load_game_config()
+DT = CFG.econ.tick_seconds
 
 
 def _sd(m):
@@ -29,22 +32,47 @@ def test_machine_rules():
 def test_play_stops_when_bankroll_cannot_cover_a_bet():
     rng = np.random.default_rng(0)
     result = play(new_agent(CFG, rng), CFG, bankroll_cents=250, n_spins=10, rng=rng)
-    # It can only keep going while the bankroll is >= $1.
     assert 1 <= result.spins <= 10
     assert 250 + result.profit_cents < 100 or result.spins == 10
 
 
-def test_tick_plays_ten_spins_and_writes_state(app, client):
+def test_play_with_a_bigger_bet():
+    rng = np.random.default_rng(5)
+    result = play(new_agent(CFG, rng), CFG, bankroll_cents=100000, n_spins=200, rng=rng, bet=300)
+    assert result.wagered_cents == 200 * 300
+    assert all(p == 0 or p == round(CFG.machines[m].payout * 300) for p, m in zip(result.payouts, result.machines))
+
+
+def test_tick_writes_state(app, client):
     signup(client)
     conn = db.connect(app.config["DB_PATH"])
     assert tick(conn, CFG, np.random.default_rng(0)) == 1
     p = conn.execute("SELECT * FROM players").fetchone()
-    assert p["spins"] == 10
+    a = conn.execute("SELECT * FROM agents").fetchone()
+    assert p["spins"] == a["spins"] == 1  # 1 spin per tick at CPU 0
     assert p["bankroll_cents"] == 10000 + p["lifetime_profit_cents"]
-    assert len(json.loads(p["recent_payouts"])) == 10
-    state = json.loads(conn.execute("SELECT state FROM agents").fetchone()["state"])
-    assert sum(state["counts"]) == 10
-    assert conn.execute("SELECT COUNT(*) FROM curve_points").fetchone()[0] == 1
+    assert abs(p["active_seconds"] - DT) < 1e-9 and p["away_seconds"] == 0
+    assert p["last_tick_at"] is not None
+    assert len(json.loads(a["recent_returns"])) == 1
+    assert sum(json.loads(a["state"])["counts"]) == 1
+    assert conn.execute("SELECT COUNT(*) FROM curve_points").fetchone()[0] == 0  # first point at 100 spins
+    for _ in range(99):
+        tick(conn, CFG, np.random.default_rng(1))
+    assert [tuple(r) for r in conn.execute("SELECT agent_id, spins FROM curve_points")] == [(a["id"], 100)]
+
+
+def test_curve_is_bounded(app, client):
+    signup(client)
+    cfg = replace(CFG, curve_max_points=20)
+    conn = db.connect(app.config["DB_PATH"])
+    conn.execute("INSERT INTO upgrades (player_id, name, level) VALUES (1, 'cpu', 8)")  # 5 spins per tick
+    rng = np.random.default_rng(3)
+    for _ in range(1000):
+        conn.execute("UPDATE players SET bankroll_cents = 10000")
+        tick(conn, cfg, rng)
+    n = conn.execute("SELECT COUNT(*) FROM curve_points").fetchone()[0]
+    assert 0 < n <= cfg.curve_max_points
+    assert conn.execute("SELECT MAX(spins) FROM curve_points").fetchone()[0] == 5000
 
 
 def test_broke_player_stops_and_can_reset(app, client):
@@ -53,18 +81,23 @@ def test_broke_player_stops_and_can_reset(app, client):
     conn.execute("UPDATE players SET bankroll_cents = 50")
     assert tick(conn, CFG, np.random.default_rng(0)) == 0
     assert conn.execute("SELECT spins FROM players").fetchone()[0] == 0
+    assert client.get("/api/state").get_json()["active"] is False
 
-    state = client.get("/api/state").get_json()
-    assert state["active"] is False
-
-    html = client.get("/").get_data(as_text=True)
-    token = html.split('name="csrf-token" content="')[1].split('"')[0]
+    token = csrf_from(client, "/")
     r = client.post("/api/reset", headers={"X-CSRF-Token": token})
     assert r.status_code == 200
     body = r.get_json()
     assert body["bankroll"] == 100 and body["resets"] == 1 and body["active"] is True
-    # A second reset isn't allowed while the bankroll covers a bet.
     assert client.post("/api/reset", headers={"X-CSRF-Token": token}).status_code == 409
+
+
+def test_reset_uses_the_current_bet(app, client):
+    """With Bet size 8 ($3 bets), $2.50 can't cover a bet, so Reset is allowed."""
+    signup(client)
+    conn = db.connect(app.config["DB_PATH"])
+    conn.execute("INSERT INTO upgrades (player_id, name, level) VALUES (1, 'bet', 8)")
+    conn.execute("UPDATE players SET bankroll_cents = 250")
+    assert reset_bankroll(conn, 1, CFG) is True
 
 
 def test_reset_requires_csrf(app, client):
@@ -75,30 +108,18 @@ def test_reset_requires_csrf(app, client):
     assert reset_bankroll(conn, 1, CFG) is True
 
 
-def test_curve_is_bounded(app, client):
-    signup(client)
-    conn = db.connect(app.config["DB_PATH"])
-    rng = np.random.default_rng(3)
-    for _ in range(800):
-        conn.execute("UPDATE players SET bankroll_cents = 10000")
-        tick(conn, CFG, rng)
-    n = conn.execute("SELECT COUNT(*) FROM curve_points").fetchone()[0]
-    assert 0 < n <= CFG.curve_max_points
-    spins = [r[0] for r in conn.execute("SELECT spins FROM curve_points ORDER BY spins")]
-    assert spins[-1] == 8000
-
-
-def test_ticker_thread_runs_and_health(app, client, tmp_path):
-    ticker = Ticker(app.config["DB_PATH"], CFG, game_speed=20.0, seed=0)
+def test_ticker_thread_runs_and_health(app, client):
+    ticker = Ticker(app.config["DB_PATH"], CFG, game_speed=20.0, seed=0, presence=app.extensions["presence"])
     app.extensions["ticker"] = ticker
     signup(client)
     ticker.start()
     try:
-        import time
-        deadline = time.time() + 5
+        deadline = time.time() + 8
         while time.time() < deadline and client.get("/api/state").get_json()["spins"] < 30:
             time.sleep(0.05)
-        assert client.get("/api/state").get_json()["spins"] >= 30
+        state = client.get("/api/state").get_json()
+        assert state["spins"] >= 30
+        assert state["active_seconds"] > 0  # polling keeps the player active
         assert client.get("/health").status_code == 200
     finally:
         ticker.stop()

@@ -30,7 +30,7 @@ def test_forwarded_headers_ignored_from_non_local_clients(client):
 def test_game_page_renders(client):
     signup(client)
     html = client.get("/").get_data(as_text=True)
-    assert 'id="bankroll"' in html and 'id="curve"' in html and "game.js" in html
+    assert 'id="bankroll"' in html and 'id="shop"' in html and 'class="curve"' in html and "game.js" in html
     assert 'name="viewport"' in html
 
 
@@ -51,3 +51,27 @@ def test_leaderboard_sorted_by_lifetime_profit(app, client):
 
 def test_health_without_ticker_is_503(client):
     assert client.get("/health").status_code == 503
+
+
+def test_leaderboard_stage1_tab(app, client):
+    for name in ("alice", "bob", "carol"):
+        signup(client, username=name)
+        logout(client)
+    conn = db.connect(app.config["DB_PATH"])
+    conn.execute("UPDATE players SET stage1_seconds = 2468.4 WHERE username = 'alice'")
+    conn.execute("UPDATE players SET stage1_seconds = 2101 WHERE username = 'bob'")
+    signup(client, username="dave")
+    html = client.get("/leaderboard?tab=stage1").get_data(as_text=True)
+    body = html[html.index("<tbody>"):]
+    assert body.index("bob") < body.index("alice")
+    assert "carol" not in body and "dave" not in body       # only players who cleared Stage 1
+    assert "35:01" in body and "41:08" in body
+    assert 'aria-current="page">Stage 1 time' in html
+    # The default tab is still lifetime profit.
+    assert 'aria-current="page">Lifetime profit' in client.get("/leaderboard").get_data(as_text=True)
+
+
+def test_format_mmss():
+    from app import format_mmss
+    assert format_mmss(0) == "0:00" and format_mmss(59.6) == "1:00" and format_mmss(2468.4) == "41:08"
+    assert format_mmss(3725) == "62:05"

@@ -108,9 +108,9 @@ The server is shared with friends, so every player has an account and the game s
 
 ---
 
-## Appendix: Phase 1 implementation notes
+## Appendix: implementation notes
 
-Everything above this line is the design doc as written. This appendix records what Phase 1 built and how it was tuned.
+Everything above this line is the design doc as written. This appendix records what each phase built and how it was tuned.
 
 ### Built in Phase 1
 
@@ -121,13 +121,13 @@ Everything above this line is the design doc as written. This appendix records w
 
 ### Where later phases plug in
 
-- **Per-player state in SQLite.** `players` holds money and counters. `agents` holds one row per (player, game): `kind` names the agent class and `state` is its JSON snapshot, so a blackjack agent can sit beside the slots agent. New tables (upgrades, farms, hardware, heat) can key on `players.id`.
-- **`GAME_SPEED`.** Set in `.env` and passed to the tick loop (interval = 1s / `GAME_SPEED`). Later income sources should scale with `current_app.config["GAME_SPEED"]` too, so the pacing bot can run fast.
+- **Per-player state in SQLite, versioned.** `schema_version` holds the schema version, and `app/db.py` migrates older databases in place on start (backing them up first as `epsilon.db.vN.bak`). Add a new `_migrate_vN` for every schema change; never edit `SCHEMA_V1`. `players` holds money, counters and play time. `agents` holds one row per (player, game, slot), with `kind` naming the agent class and `state` its JSON snapshot. `upgrades` holds one row per (player, upgrade). New tables (farms, hardware, heat) can key on `players.id`.
+- **`GAME_SPEED`.** Set in `.env`. The tick interval is `1 / (ticks_per_second x GAME_SPEED)` real seconds, while play time (`active_seconds`) counts game seconds, so stage times don't change with `GAME_SPEED`.
 - **Agent interface.** `app/agents.py` defines `Agent` with `choose()`, `update(action, reward)`, `to_state()` and `from_state()`. Register a new agent with `@register` and a unique `kind`; the tick loop rebuilds agents from SQLite by `kind`.
-- **Game config.** Machine odds, bet size, starting bankroll and the epsilon schedule live in `app/machines.json`. Upgrades such as a slower epsilon decay can override these per player.
-- **Tick loop.** `app/game.py: tick()` runs every active player in one transaction under `game_lock`. Further per-tick systems (heat decay, the manager) belong there. Offline catch-up (Phase 2) needs a `last_tick` per player.
-- **One worker.** The tick loop is a thread inside the single gunicorn worker, and the in-memory rate limits rely on that too. More workers would need an external lock and a shared limiter.
-- **Balance tool.** `python -m app.balance` plays fresh agents under the real game rules across many seeds and reports how often they find machine 5 and stay solvent. It's a first step toward the pacing bot.
+- **Config.** Machine odds and the epsilon schedule live in `app/machines.json` (fixed since the Phase 1 tuning). The economy (tick rate, spins, bets, upgrades) lives in `app/economy.json`.
+- **Pure game rules.** `game.advance()` (one player, one tick), `game.catch_up_player()` and the `shop` checks work on plain objects. `game.tick()` loads players from SQLite, calls them and saves the results, and the pacing bot calls the same functions without a database. Keep new rules (blackjack, heat) in that shape so the bot can pace later stages.
+- **One worker.** The tick loop is a thread inside the single gunicorn worker. The in-memory rate limits and presence tracking rely on that too. More workers would need an external lock, a shared limiter and shared presence.
+- **Balance and pacing tools.** `python -m app.balance` checks that fresh agents find machine 5. `python -m app.pacing` plays Stage 1 with the best-payback strategy and reports clear times; tests enforce both.
 
 ### Slot balance (tuned Dec 6, 2026)
 
@@ -184,4 +184,104 @@ Epsilon 0.50, ×0.9995 per spin, floor 0.05 (the floor is reached after about 4,
 
 Faster decay (0.999 or 0.998), a lower floor (0.02) and a lower starting epsilon (0.20) all scored worse in the search. They lock in early guesses before machine 5 has been sampled.
 
-**For Phase 2.** At $1.155 per $1 and 10 spins a second, a trained agent earns about $1.55/s, above the $0.83/s the Early stage budgets for. The economy tuning should account for that, for example through bet size, tick rate, or the 50% offline rate.
+**For Phase 2.** At $1.155 per $1 and 10 spins a second, a trained agent earns about $1.55/s, above the $0.83/s the Early stage budgets for. Phase 2 fixed this by lowering the spin rate; see below.
+
+## Appendix: Phase 2 (Stage 1 shop, active and away play, pacing)
+
+### Built in Phase 2
+
+- **Upgrade shop** for Stage 1, paid from the bankroll, with the reserve rule and requirements checked on the server in one SQLite transaction (`POST /api/buy`). Upgrades survive a Reset. Stage 1 is cleared when all five are maxed; the time is the player's `active_seconds` at that moment.
+- **Second agent:** its own row in `agents` (slot 1), its own learning, epsilon and learning curve, sharing the player's cash.
+- **Exploration slider** (`POST /api/explore`), 0.01 to 0.30, applied to both agents' floor from the next tick.
+- **Active and away play.** A player is active if the server saw a request from them in the last 120 seconds. Active players play at full speed and earn `active_seconds`; away players' agents play at 50%, with a per-agent fractional spin credit, and still learn.
+- **Downtime catch-up.** On start, each player's time since their last tick (capped at 8 hours) is applied as away time at expected value: spins = seconds x ticks/s x spins per tick x 0.5 per agent, profit = spins x bet x (true return of the agent's preferred machine - 1). Cash never drops below zero, and agents don't learn.
+- **Welcome back panel:** away time, spins and profit (from away ticks plus catch-up), shown once on the next visit to the game page after at least a minute away.
+- **Leaderboard tabs:** Lifetime profit, and Stage 1 time (fastest first, cleared players only, shown as minutes:seconds).
+- **Schema v2 migration** of the Phase 1 database, run by `setup.sh` (through `init-db`) and on every server start.
+
+### Stage 1 shop (as tuned)
+
+Costs and the 1.15 growth are as specified: level n + 1 costs `round(base x 1.15^n)`. The CPU effect changed in tuning (spins per tick and the tick rate); the rest are as specified.
+
+| Upgrade | Levels | Costs per level | Total | Effect | Requirement |
+| --- | --- | --- | --- | --- | --- |
+| Power | 6 | $40, 46, 53, 61, 70, 80 | $350 | CPU can reach level 2 + Power | None |
+| CPU | 8 | $50, 57, 66, 76, 87, 101, 116, 133 | $686 | **Spins per tick = 1 + 0.5 x CPU level** (0.9 to 4.5 spins a second per agent) | CPU level at most 2 + Power |
+| Bet size | 8 | $60, 69, 79, 91, 105, 121, 139, 160 | $824 | Bet = $1.00 x (1 + 0.25 x level): $1.00 to $3.00 | None |
+| Second agent | 1 | $90 | $90 | A second agent plays in parallel, sharing the cash | Power 3 |
+| Exploration tuning | 1 | $50 | $50 | Slider for the exploration floor, 0.01 to 0.30 (default 0.05) | None |
+| **Total** | | | **$2,000** | | |
+
+Tuned values (`app/economy.json`):
+
+| Tunable | Brief's starting guess | Tuned |
+| --- | --- | --- |
+| Tick rate | 1 tick a second | **0.9 ticks a second** |
+| Spins per tick | 3 + CPU level | **1 + 0.5 x CPU level** |
+| Bet per level | $1.00 x (1 + 0.25 x level) | unchanged |
+
+Purchases are refused, in this order, when the upgrade is maxed, a requirement isn't met ("Needs Power N"), cash is short, or cash afterwards would be below 20 times the current bet.
+
+### Pacing bot report
+
+`python -m app.pacing`: 100 seeds, a new player at active-play speed through the real game code. The bot buys the upgrade with the best payback (expected extra income per dollar, with Power valued by what it unlocks) among those whose requirements are met. It waits for cash and the reserve rule rather than buying a worse upgrade sooner, sets the floor to 0.01 once it owns the slider, and presses Reset as soon as it goes broke. Its buying order turns out to be the same on every seed. `tests/test_pacing.py` fails if the median leaves 36-44 minutes or the 10th-90th percentile leaves 30-52.
+
+**Before** (the brief's starting guesses: 1 tick/s, 3 + CPU spins per tick):
+
+```
+time to clear Stage 1: median 15.5 min, p10 13.3, p90 19.2
+resets per run: median 3, max 11, runs with any reset: 93
+```
+
+**After** (0.9 ticks/s, 1 + 0.5 x CPU spins per tick):
+
+```
+time to clear Stage 1: median 41.1 min, p10 34.3, p90 49.1  (target: median 36-44, p10-p90 inside 30-52)
+resets per run: median 3, max 10, runs with any reset: 95
+held-out seeds 100-399: median 40.3 min, p10 33.5, p90 49.8
+
+step  upgrade           minute  income after ($/s): expected  measured
+   1  cpu 1                0.0                         0.20      0.07
+   2  cpu 2                5.4                         0.26      0.16
+   3  bet 1               10.7                         0.33      0.17
+   4  bet 2               14.6                         0.39      0.37
+   5  power 1             16.4                         0.39      0.38
+   6  cpu 3               19.9                         0.49      0.50
+   7  bet 3               22.6                         0.57      0.69
+   8  power 2             24.1                         0.57      0.70
+   9  power 3             25.9                         0.57      0.64
+  10  second_agent 1      28.6                         1.14      0.63
+  11  cpu 4               30.2                         1.37      0.94
+  12  cpu 5               31.5                         1.60      1.20
+  13  bet 4               33.0                         1.83      1.40
+  14  bet 5               34.4                         2.06      1.81
+  15  exploration 1       35.1                         2.17      1.84
+  16  bet 6               36.1                         2.41      2.22
+  17  power 4             36.5                         2.41      2.71
+  18  cpu 6               37.2                         2.75      2.91
+  19  bet 7               37.7                         3.03      2.96
+  20  power 5             38.4                         3.03      3.18
+  21  cpu 7               39.1                         3.41      3.30
+  22  bet 8               40.1                         3.72      4.31
+  23  power 6             40.6                         3.72      4.03
+  24  cpu 8               41.1                         4.13       n/a
+```
+
+"Expected" is steady-state income once the agents have found machine 5. "Measured" is what the bot actually earned between that purchase and the next; it trails while an agent is still learning (most visibly after the second agent arrives) and can run ahead on lucky streaks. Average income over Stage 1 is about $0.81/s ($2,000 over 41 minutes), close to the design's $0.83/s.
+
+Other values I tried, all at 100 seeds (median, p10-p90 in minutes): tick rate 0.4 with 3 + CPU spins: 38.7 (33.3-47.9). 1 + 0.5 x CPU at 1 tick/s: 37.0 (30.9-44.2). 1 + 0.45 x CPU at 1 tick/s: 38.7 (33.0-48.7). 0.8 + 0.5 x CPU: 40.3 (32.1-49.8). 1 + 0.75 x CPU: 28.5 (23.7-35.5). 1 + CPU: 24.0 (18.7-28.8). I picked 1 + 0.5 x CPU at 0.9 ticks/s because it keeps the formula simple, keeps bets as specified, and is centred on the target on held-out seeds.
+
+### Open issue: Reset is free money
+
+The bot goes broke and presses Reset in 95 of 100 runs (median 3 times, about $300 of free cash, 15% of Stage 1's spend). The 20-bet reserve lets it spend down to $20 while its first agent is still exploring at epsilon 0.3-0.5, and a run of losses then empties the bankroll. Reset restores $100 and costs nothing but a click, so spending to the reserve and resetting is the fastest way through Stage 1. The pacing numbers above include it, so a player who avoids busting will be slower than the bot.
+
+The reserve rule is fixed by the brief, so I left it. What stricter rules would do (100 seeds, everything else as tuned):
+
+| Change | Median | p10-p90 | Runs with a reset | Resets per run (mean) |
+| --- | --- | --- | --- | --- |
+| None (as built: 20 bets) | 41.1 | 34.3-49.1 | 95 | 2.8 |
+| Reserve 50 bets | 51.0 | 43.3-61.8 | 35 | 0.5 |
+| Reserve 80 bets | 59.7 | 49.3-83.0 | 11 | 0.1 |
+| **Reserve 50 bets and 1.15 ticks/s** | **39.9** | **33.9-48.4** | **35** | **0.5** |
+
+Proposal: raise the reserve to 50 bets and the tick rate to 1.15/s (the last row), which keeps Stage 1 on target with far fewer resets. Other options: make Reset cost something (for example restore $50, or charge a cooldown), or count resets on the Stage 1 leaderboard. These need a decision before Stage 2, since bigger bets make the free $100 matter less but busts more likely.

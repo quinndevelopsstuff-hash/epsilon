@@ -13,16 +13,17 @@ from .config import Settings
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("init-db", help="create the SQLite database")
+    sub.add_parser("init-db", help="create the SQLite database, or migrate it to the latest schema")
     rp = sub.add_parser("reset-password", help="set a new password for a player")
     rp.add_argument("username")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
-    db.init_db(settings.db_path)
+    started_at = db.init_db(settings.db_path)
 
     if args.cmd == "init-db":
-        print(f"Database ready: {settings.db_path}")
+        note = f", upgraded from schema v{started_at}" if 0 < started_at < db.LATEST_VERSION else ""
+        print(f"Database ready: {settings.db_path} (schema v{db.LATEST_VERSION}{note})")
         return 0
 
     conn = db.connect(settings.db_path)

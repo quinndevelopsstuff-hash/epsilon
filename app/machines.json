@@ -1,8 +1,5 @@
 {
-  "_comment": "Hidden slot machine odds. The agent never reads these; it only sees payouts. Return per $1 = win_chance * payout. Check balance with: python -m app.balance",
-  "bet_cents": 100,
-  "spins_per_tick": 10,
-  "starting_bankroll_cents": 10000,
+  "_comment": "Hidden slot machine odds (fixed since the Phase 1 tuning). The agent never reads these; it only sees payouts. Return per $1 = win_chance * payout. Check balance with: python -m app.balance",
   "machines": [
     {"id": 1, "win_chance": 0.55, "payout": 1.60},
     {"id": 2, "win_chance": 0.48, "payout": 1.87},

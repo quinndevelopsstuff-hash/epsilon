@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 :root {
   color-scheme: light;
   --bg: #f6f6f4;
@@ -84,10 +85,36 @@ button.link { background: none; color: var(--accent); padding: 0; }
 }
 
 .chart-wrap { position: relative; margin-top: 12px; }
-#curve { width: 100%; height: 240px; display: block; }
+canvas.curve { width: 100%; height: 220px; display: block; }
 .tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border);
   border-radius: 6px; padding: 6px 8px; font-size: .85rem; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.12);
   font-variant-numeric: tabular-nums; }
+
+.card-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between; }
+h3 { font-size: .95rem; margin: 14px 0 2px; }
+button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--border); }
+
+.welcome { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; border-color: var(--accent); }
+.welcome p, .cleared p { margin: 4px 0 0; }
+.cleared { border-color: var(--pos); }
+.soon { font-weight: 600; margin: 8px 0; }
+
+.shop { margin-top: 8px; }
+.shop-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.shop-row:first-child { border-top: 0; }
+.shop-title { font-weight: 600; }
+.shop-level { font-weight: 400; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.shop-effect { margin-top: 2px; }
+.shop-row.maxed .shop-effect { color: var(--text-2); }
+button.buy { min-width: 112px; max-width: 46vw; padding: 9px 12px; font-size: .9rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+button.buy:disabled { background: var(--grid); color: var(--text-2); opacity: 1; }
+
+#explore { width: 100%; margin: 8px 0 0; padding: 0; accent-color: var(--accent); border: 0; background: none; }
+#explore-value { font-weight: 650; font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+.tabs a { padding: 8px 12px; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a[aria-current="page"] { border-bottom-color: var(--accent); font-weight: 600; color: var(--text); }
 
 .table-wrap { overflow-x: auto; }
 table.board { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }

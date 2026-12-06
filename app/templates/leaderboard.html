@@ -3,6 +3,29 @@
 {% block content %}
 <section class="card">
   <h1>Leaderboard</h1>
+  <nav class="tabs" aria-label="Leaderboard tabs">
+    <a href="{{ url_for('main.leaderboard', tab='profit') }}" {% if tab == 'profit' %}aria-current="page"{% endif %}>Lifetime profit</a>
+    <a href="{{ url_for('main.leaderboard', tab='stage1') }}" {% if tab == 'stage1' %}aria-current="page"{% endif %}>Stage 1 time</a>
+  </nav>
+  {% if tab == 'stage1' %}
+  <p class="muted">Fastest to max every Stage 1 upgrade, in play time (time spent online, not wall-clock time).</p>
+  <div class="table-wrap">
+  <table class="board">
+    <thead><tr><th>#</th><th>Player</th><th class="num">Time</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr {% if g.user and r.username == g.user.username %}class="me"{% endif %}>
+        <td>{{ loop.index }}</td>
+        <td>{{ r.username }}</td>
+        <td class="num">{{ r.stage1_seconds | mmss }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">Nobody has cleared Stage 1 yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
   <p class="muted">Ranked by lifetime profit.</p>
   <div class="table-wrap">
   <table class="board">
@@ -13,8 +36,8 @@
         <td>{{ loop.index }}</td>
         <td>{{ r.username }}</td>
         <td class="num {{ 'pos' if r.lifetime_profit_cents > 0 else ('neg' if r.lifetime_profit_cents < 0 else '') }}">
-          {{ '-' if r.lifetime_profit_cents < 0 else '' }}${{ '%.2f' | format((r.lifetime_profit_cents | abs) / 100) }}</td>
-        <td class="num">${{ '%.2f' | format(r.bankroll_cents / 100) }}</td>
+          {{ '-' if r.lifetime_profit_cents < 0 else '' }}${{ '{:,.2f}'.format((r.lifetime_profit_cents | abs) / 100) }}</td>
+        <td class="num">${{ '{:,.2f}'.format(r.bankroll_cents / 100) }}</td>
         <td class="num">{{ '{:,}'.format(r.spins) }}</td>
         <td class="num">{{ r.resets }}</td>
       </tr>
@@ -24,5 +47,6 @@
     </tbody>
   </table>
   </div>
+  {% endif %}
 </section>
 {% endblock %}

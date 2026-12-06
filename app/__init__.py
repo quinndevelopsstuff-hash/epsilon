@@ -9,11 +9,19 @@ from flask import Flask, g, render_template
 
 from . import db
 from .config import Settings, load_game_config
-from .game import Ticker
+from .game import Presence, Ticker
 from .security import (LocalProxyFix, RateLimiter, SessionInterface, check_csrf, csrf_token,
                        set_security_headers)
 
 log = logging.getLogger(__name__)
+
+
+def format_mmss(seconds: float | None) -> str:
+    """Play time as minutes:seconds, e.g. 2468.4 -> '41:08'."""
+    if seconds is None:
+        return ""
+    total = int(round(seconds))
+    return f"{total // 60}:{total % 60:02d}"
 
 
 def create_app(settings: Settings | None = None, start_ticker: bool | None = None, test_config: dict | None = None) -> Flask:
@@ -47,7 +55,9 @@ def create_app(settings: Settings | None = None, start_ticker: bool | None = Non
     app.extensions["login_limiter"] = RateLimiter(limit=5, window_seconds=15 * 60)
     app.extensions["signup_limiter"] = RateLimiter(limit=10, window_seconds=60 * 60)
 
-    db.init_db(settings.db_path)
+    db.init_db(settings.db_path)  # creates or migrates the schema
+    presence = Presence(app.config["GAME"].econ.active_window_seconds)
+    app.extensions["presence"] = presence
 
     from .auth import bp as auth_bp, load_current_user
     from .routes import bp as main_bp
@@ -59,6 +69,8 @@ def create_app(settings: Settings | None = None, start_ticker: bool | None = Non
         g.db = db.connect(app.config["DB_PATH"])
         check_csrf()
         load_current_user()
+        if g.user is not None:
+            presence.seen(g.user["id"])  # any request counts as active play
 
     @app.teardown_request
     def _close_db(exc):
@@ -68,6 +80,7 @@ def create_app(settings: Settings | None = None, start_ticker: bool | None = Non
 
     app.after_request(set_security_headers)
     app.jinja_env.globals["csrf_token"] = csrf_token
+    app.jinja_env.filters["mmss"] = format_mmss
 
     @app.errorhandler(400)
     @app.errorhandler(404)
@@ -82,7 +95,7 @@ def create_app(settings: Settings | None = None, start_ticker: bool | None = Non
     if start_ticker is None:
         start_ticker = os.environ.get("EPSILON_NO_TICKER") != "1"
     if start_ticker:
-        ticker = Ticker(settings.db_path, app.config["GAME"], settings.game_speed)
+        ticker = Ticker(settings.db_path, app.config["GAME"], settings.game_speed, presence=presence)
         ticker.start()
         app.extensions["ticker"] = ticker
 
