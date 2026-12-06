@@ -46,8 +46,7 @@ def new_agent(cfg: GameConfig, rng: np.random.Generator | None = None) -> Epsilo
 
 
 def new_bj_agent(cfg: GameConfig, rng: np.random.Generator | None = None) -> BlackjackAgent:
-    return BlackjackAgent(epsilon=cfg.epsilon_start, decay=cfg.epsilon_decay, min_epsilon=cfg.epsilon_min,
-                          rules=cfg.bj, rng=rng)
+    return BlackjackAgent.new(cfg.bj, rng)
 
 
 def new_memory(cfg: GameConfig, game: str, rng: np.random.Generator | None = None) -> Agent:
@@ -147,7 +146,8 @@ def advance(p: PlayerState, cfg: GameConfig, rng: np.random.Generator, speed: fl
     out = TickOutcome()
     for slot in p.agents:
         slot.curve_point = None
-        slot.agent.min_epsilon = floor
+        # The Stage 1 slider sets the slots floor; blackjack has its own (blackjack.json).
+        slot.agent.min_epsilon = cfg.bj.epsilon_min if slot.game == "blackjack" else floor
         if p.bankroll_cents < bet:
             continue  # broke: agents wait for a Reset
         if slot.game == "blackjack":
@@ -178,8 +178,8 @@ def _advance_blackjack(p: PlayerState, slot: AgentSlot, cfg: GameConfig, spins: 
     if n <= 0:
         return
     agent: BlackjackAgent = slot.agent  # type: ignore[assignment]
-    res = agent.play(p.bankroll_cents, n, bj_unit_cents(cfg.econ, p.levels), min_bet,
-                     p.levels.get("ram", 0), p.levels.get("gpu", 0))
+    ram, gpu = (p.levels.get("ram", 0), p.levels.get("gpu", 0)) if cfg.bj.ram_gpu_effects else (0, 0)
+    res = agent.play(p.bankroll_cents, n, bj_unit_cents(cfg.econ, p.levels), min_bet, ram, gpu)
     p.bankroll_cents += res.profit_cents
     out.hands += res.hands
     out.profit_cents += res.profit_cents

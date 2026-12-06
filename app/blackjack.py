@@ -13,7 +13,11 @@ The agent learns two tables:
   of bet in that bucket. A multiplier m is worth m times the estimate, so the greedy choice is the
   largest multiplier when the estimate is positive and the smallest otherwise.
 
-The basic-strategy chart is only used to measure the agent, never to choose its actions.
+New agents start from a pretrained play table (app/data/blackjack_pretrained.npz, made offline by
+`python -m app.pretrain_blackjack`); the bet table always starts empty.
+
+The basic-strategy chart is only used to measure the agent, never to choose its actions (the
+pretrainer uses it only to decide when to stop).
 """
 from __future__ import annotations
 
@@ -64,6 +68,12 @@ class Rules:
     bet_unlock_ram: int = 3
     replay_base: int = 500
     replay_per_ram: int = 1000
+    # Exploration for blackjack agents (separate from slots and the Stage 1 slider).
+    epsilon_start: float = 0.10
+    epsilon_decay: float = 0.9995        # per hand
+    epsilon_min: float = 0.02
+    pretrained: str = "data/blackjack_pretrained.npz"   # relative to app/; "" = start from q_init
+    ram_gpu_effects: bool = True         # False only for measuring: RAM and GPU are bought but do nothing
 
     @property
     def key(self) -> tuple:
@@ -81,6 +91,44 @@ def load_rules(path: Path = HERE / "blackjack.json") -> Rules:
     if not (4 <= rules.decks <= 8 and 0.65 <= rules.penetration <= 0.80):
         raise ValueError("blackjack.json: decks must be 4-8 and penetration 0.65-0.80")
     return rules
+
+
+class PretrainedTable:
+    """The offline-trained play table new agents start from."""
+
+    def __init__(self, q: np.ndarray, visits: np.ndarray, meta: dict[str, Any]):
+        self.q, self.visits, self.meta = q, visits, meta
+
+
+def save_pretrained(path: Path, q, visits, rules: Rules, meta: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = dict(meta, rules_key=list(rules.key))
+    with open(path, "wb") as f:   # np.savez would append .npz to a path object without it
+        np.savez_compressed(f, q=np.asarray(q, dtype=np.float64), visits=np.asarray(visits, dtype=np.int64),
+                            meta=np.array(json.dumps(meta)))
+
+
+@lru_cache(maxsize=4)
+def _load_pretrained(path: str, rules_key: tuple) -> PretrainedTable | None:
+    p = Path(path)
+    if not p.exists():
+        return None
+    with np.load(p) as data:
+        meta = json.loads(str(data["meta"]))
+        if tuple(meta.get("rules_key", ())) != rules_key:
+            raise ValueError(f"{p} was trained for other rules {meta.get('rules_key')}; "
+                             f"run python -m app.pretrain_blackjack")
+        q, visits = data["q"], data["visits"]
+        if q.shape != (N_STATES * 3,) or visits.shape != (N_STATES * 3,):
+            raise ValueError(f"{p} has the wrong shape; run python -m app.pretrain_blackjack")
+        return PretrainedTable(q.copy(), visits.copy(), meta)
+
+
+def load_pretrained(rules: Rules) -> PretrainedTable | None:
+    """The pretrained table for these rules, or None when rules.pretrained is empty or the file is missing."""
+    if not rules.pretrained:
+        return None
+    return _load_pretrained(str(HERE / rules.pretrained), tuple(rules.key))
 
 
 def state_index(total: int, upcard: int, soft: bool) -> int:
@@ -467,6 +515,17 @@ class BlackjackAgent(Agent):
 
     def agreement(self) -> float:
         return agreement(self.q, self.rules)
+
+    @classmethod
+    def new(cls, rules: Rules, rng: np.random.Generator | None = None, seed: int | None = None) -> "BlackjackAgent":
+        """A new agent as the game makes it: blackjack exploration settings and the pretrained play table."""
+        agent = cls(epsilon=rules.epsilon_start, decay=rules.epsilon_decay, min_epsilon=rules.epsilon_min,
+                    rules=rules, rng=rng, seed=seed)
+        table = load_pretrained(rules)
+        if table is not None:
+            agent.q = table.q.tolist()
+            agent.visits = table.visits.tolist()
+        return agent
 
     def greedy_grid(self) -> dict[str, list[list[str]]]:
         """First-decision choices for the page: rows of totals, columns of upcards 2..A."""

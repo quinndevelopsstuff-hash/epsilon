@@ -19,8 +19,8 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from .blackjack import (BUCKET_LABELS, BlackjackAgent, Rules, Shoe, basic_policy, bucket_index, counting_multiplier,
-                        load_rules, play_hand)
+from .blackjack import (BUCKET_LABELS, BlackjackAgent, Rules, Shoe, basic_policy, basic_tables, bucket_index,
+                        counting_multiplier, load_rules, play_hand, state_weights)
 
 HOUSE_TARGET = (-0.008, -0.003)
 COUNT_TARGET = (0.003, 0.015)
@@ -169,6 +169,107 @@ def _median_hands(values: list[int | None]) -> str:
     return f"{text:>9} ({reached}/{len(values)} seeds)"
 
 
+# ---- diagnosis: return and agreement of the play table, greedy and as played live --------------
+
+DIAG_CHECKPOINTS = (1_000, 10_000, 100_000, 1_000_000)
+DIAG_GPU = (0, 4, 8)
+
+
+def evaluate_play(agent: BlackjackAgent, hands: int, epsilon: float, seed: int = 777) -> float:
+    """Average profit per hand (units of the initial bet) of the agent's play table, frozen, flat bet.
+
+    epsilon = 0 plays greedily; otherwise each decision is random with probability epsilon (as live play
+    does). The same evaluation shoes are used for every agent (seed), so differences come from the table.
+    """
+    rules = agent.rules
+    shoe = Shoe(rules, np.random.default_rng(seed))
+    explore = np.random.default_rng(seed + 1)
+    u = iter(explore.random(hands * 12).tolist())
+    greedy = agent.greedy
+
+    def choose(s: int, can_double: bool) -> int:
+        if epsilon and next(u) < epsilon:
+            return int(next(u) * (3 if can_double else 2))
+        return greedy(s, can_double)
+    total = 0.0
+    for _ in range(hands):
+        if shoe.needs_shuffle():
+            shoe.shuffle()
+        total += play_hand(shoe, choose, rules)[0]
+    return total / hands
+
+
+def live_agreement(q, rules: Rules, epsilon: float) -> float:
+    """Chance, weighted by how often each decision occurs, that an epsilon-greedy choice matches the chart."""
+    first_w, later_w = state_weights(rules.key)
+    best_first, best_later = basic_tables(rules.dealer_hits_soft17)
+    qa = np.asarray(q, dtype=float).reshape(-1, 3)
+    hs = np.where(qa[:, 1] > qa[:, 0], 1, 0)
+    with_double = np.where(qa[:, 2] > qa[:, :2].max(axis=1), 2, hs)
+    m_first = (with_double == np.array(best_first))
+    m_later = (hs == np.array(best_later))
+    p_first = (1 - epsilon) * m_first + epsilon / 3
+    p_later = (1 - epsilon) * m_later + epsilon / 2
+    return float((first_w * p_first).sum() + (later_w * p_later).sum())
+
+
+@dataclass
+class DiagRun:
+    seed: int
+    gpu: int
+    rows: list[tuple[int, float, float, float, float, float]]  # hands, epsilon, ret greedy, ret live, agr g, agr l
+
+
+def _diag_job(args) -> DiagRun:
+    rules, seed, gpu, ram, checkpoints, eval_hands, eps, decay, floor, pretrained = args
+    if pretrained:   # as the game makes a new agent: blackjack epsilon settings and the pretrained table
+        agent = BlackjackAgent.new(rules, rng=np.random.default_rng(seed))
+    else:
+        agent = BlackjackAgent(epsilon=eps, decay=decay, min_epsilon=floor, rules=rules,
+                               rng=np.random.default_rng(seed))
+    run = DiagRun(seed, gpu, [])
+    done = 0
+    if checkpoints[0] == 0:
+        e = agent.epsilon
+        run.rows.append((0, e, evaluate_play(agent, eval_hands, 0.0), evaluate_play(agent, eval_hands, e),
+                         agent.agreement(), live_agreement(agent.q, rules, e)))
+        checkpoints = checkpoints[1:]
+    for cp in checkpoints:
+        agent.play(10**12, cp - done, 100, 100, ram, gpu)
+        done = cp
+        e = agent.epsilon
+        run.rows.append((cp, e, evaluate_play(agent, eval_hands, 0.0), evaluate_play(agent, eval_hands, e),
+                         agent.agreement(), live_agreement(agent.q, rules, e)))
+    return run
+
+
+def diagnose(rules: Rules, gpus=DIAG_GPU, seeds: int = 20, checkpoints=DIAG_CHECKPOINTS, eval_hands: int = 400_000,
+             ram: int = 0, epsilon: float = 0.50, decay: float = 0.9995, floor: float = 0.05,
+             workers: int | None = None, pretrained: bool = True) -> list[DiagRun]:
+    """pretrained=True starts agents as the game does now; False reproduces the old empty start
+    (epsilon/decay/floor then apply: by default the slots schedule, 0.50 x 0.9995 per hand, floor 0.05)."""
+    jobs = [(rules, s, g, ram, tuple(checkpoints), eval_hands, epsilon, decay, floor, pretrained)
+            for g in gpus for s in range(seeds)]
+    workers = workers or min(len(jobs), os.cpu_count() or 1)
+    with ProcessPoolExecutor(workers) as pool:
+        return list(pool.map(_diag_job, jobs))
+
+
+def format_diagnosis(runs: list[DiagRun], eval_hands: int, label: str = "") -> list[str]:
+    seeds = len({r.seed for r in runs})
+    lines = [f"play table diagnosis{label}: mean over {seeds} seeds; return = profit per hand in % of the "
+             f"initial bet, flat bet, {eval_hands:,} evaluation hands on the same shoes",
+             "GPU     hands  epsilon | return greedy  return live | agreement greedy  agreement live"]
+    for g in sorted({r.gpu for r in runs}):
+        rs = [r for r in runs if r.gpu == g]
+        for i, row in enumerate(rs[0].rows):
+            col = np.array([r.rows[i] for r in rs])
+            m = col.mean(axis=0)
+            lines.append(f"{g:>3} {row[0]:>9,}  {m[1]:7.3f} | {m[2] * 100:+12.2f}% {m[3] * 100:+11.2f}% | "
+                         f"{m[4] * 100:15.1f}% {m[5] * 100:14.1f}%")
+    return lines
+
+
 # ---- report ----------------------------------------------------------------------------------
 
 def describe_rules(rules: Rules) -> str:
@@ -229,7 +330,20 @@ def main() -> None:
     parser.add_argument("--quick", action="store_true", help="400,000 hands, 4 seeds, 100,000 learning hands")
     parser.add_argument("--proposal", action="store_true", help="also measure doubling after a hit")
     parser.add_argument("--skip-learning", action="store_true")
+    parser.add_argument("--diagnose", action="store_true",
+                        help="only the play-table diagnosis: return and agreement after 0/1k/10k/100k/1M hands")
+    parser.add_argument("--empty-start", action="store_true",
+                        help="diagnose the old start: empty table, epsilon 0.50 x 0.9995, floor 0.05")
     args = parser.parse_args()
+    if args.diagnose:
+        rules = load_rules()
+        n_eval = 100_000 if args.quick else 400_000
+        cps = DIAG_CHECKPOINTS if args.empty_start else (0,) + DIAG_CHECKPOINTS
+        runs = diagnose(rules, seeds=4 if args.quick else args.seeds, eval_hands=n_eval, workers=args.workers,
+                        checkpoints=cps, pretrained=not args.empty_start)
+        label = " (old start: empty table)" if args.empty_start else " (pretrained start)"
+        print("\n".join(format_diagnosis(runs, n_eval, label)))
+        return
     if args.quick:
         args.hands, args.seeds, args.learn_hands, args.bet_hands = 400_000, 4, 100_000, 300_000
     rules = load_rules()

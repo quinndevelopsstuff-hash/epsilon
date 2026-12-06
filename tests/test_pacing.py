@@ -3,7 +3,8 @@ import numpy as np
 import pytest
 
 from app.config import load_game_config
-from app.pacing import (DEFAULT_ORDER, best_upgrade, check_order, model_income, run_seeds, simulate, stage2_orders)
+from app.pacing import (DEFAULT_ORDER, best_upgrade, check_order, model_income, run_seeds, simulate, stage2_orders,
+                        with_overrides)
 from app.shop import check_purchase, stage1_cleared, stage2_cleared
 
 CFG = load_game_config()
@@ -54,6 +55,13 @@ def slots_only_report():
     return run_seeds(range(100), stage2=True, slots_only=True)
 
 
+@pytest.fixture(scope="module")
+def no_ram_gpu_report():
+    """RAM and GPU bought as usual (they're needed for the clear) but with no effect."""
+    cfg = with_overrides(CFG, bj_set={"ram_gpu_effects": False})
+    return run_seeds(range(100), cfg=cfg, stage2=True)
+
+
 def test_stage1_is_the_same_when_the_bot_goes_on_to_stage2(stage2_report):
     assert round(stage2_report.median, 1) == 39.9
     stage1_only = run_seeds(range(10))
@@ -61,16 +69,19 @@ def test_stage1_is_the_same_when_the_bot_goes_on_to_stage2(stage2_report):
 
 
 def test_stage2_measured_pacing(stage2_report):
-    """What the shipped settings give (DESIGN.md): every seed clears; median about 100 minutes."""
+    """What the shipped settings give (DESIGN.md): every seed clears; with pretrained blackjack agents the
+    median is about 67 minutes (it was about 100 with agents that started from an empty table)."""
     m = stage2_report.stage2_minutes
     assert np.isfinite(m).all()
     med, p10, p90 = stage2_report.stage2_stats()
-    assert 90 <= med <= 110, med
+    assert 62 <= med <= 72, med
+    assert stage2_report.stage2_reset_share <= 0.5     # was 100% before pretraining
     first = stage2_report.runs[0].stage2_purchases
     assert first[0].seconds < 300  # Stage 2 shopping starts within minutes of the clear
 
 
-@pytest.mark.xfail(strict=True, reason="Stage 2 is too slow with the fixed values (median ~100 min); see DESIGN.md")
+@pytest.mark.xfail(strict=True, reason="with 2 slots seats Stage 2 can't be slower than slots alone (~65 min) "
+                   "unless blackjack loses money; pretrained agents lose little (median ~67 min); see DESIGN.md")
 def test_stage2_pacing_target(stage2_report):
     med, p10, p90 = stage2_report.stage2_stats()
     assert 72 <= med <= 88 and p10 >= 60 and p90 <= 105
@@ -111,3 +122,20 @@ def test_bot_stage2_purchases_are_legal():
         levels[p.name] = levels.get(p.name, 0) + 1
         assert levels[p.name] == p.level
     assert stage2_cleared(CFG.econ, levels)
+
+
+def test_ram_and_gpu_measured(stage2_report, no_ram_gpu_report):
+    """What RAM and GPU are worth now (DESIGN.md): within a few percent either way. The bet table starts
+    empty and can't learn the count's edge in the few thousand hands an agent plays in Stage 2, and
+    replay has nothing left to teach a pretrained play table."""
+    normal, bare = stage2_report.stage2_stats()[0], no_ram_gpu_report.stage2_stats()[0]
+    assert np.isfinite(no_ram_gpu_report.stage2_minutes).all()
+    assert 0.9 <= bare / normal <= 1.1, (normal, bare)
+
+
+@pytest.mark.xfail(strict=True, reason="RAM/GPU change the median by under 10%: the bet table can't learn in "
+                   "Stage 2 and the play table is pretrained; see DESIGN.md for the proposal")
+def test_ram_and_gpu_still_matter(stage2_report, no_ram_gpu_report):
+    """The user's target: without the RAM and GPU upgrades' effects the median is at least 10% slower."""
+    normal, bare = stage2_report.stage2_stats()[0], no_ram_gpu_report.stage2_stats()[0]
+    assert not np.isfinite(bare) or bare >= 1.1 * normal

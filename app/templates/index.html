@@ -53,7 +53,7 @@
     <h2>Exploration floor</h2>
     <output id="explore-value" for="explore">0.05</output>
   </div>
-  <p class="muted small">The lowest epsilon your agents decay to: how often they keep trying a random machine. Lower earns more once they've found the best machine; higher keeps them curious.</p>
+  <p class="muted small">The lowest epsilon your slots agents decay to: how often they keep trying a random machine. Lower earns more once they've found the best machine; higher keeps them curious. Blackjack agents have their own floor (0.02).</p>
   <input type="range" id="explore" min="0.01" max="0.30" step="0.01" value="0.05" aria-label="Exploration floor">
   <p class="muted small" id="explore-msg" aria-live="polite"></p>
 </section>

@@ -308,7 +308,8 @@ def _seat_agent(p: PlayerState, cfg: GameConfig, rng: np.random.Generator, seat:
         p.agents.sort(key=lambda s: s.seat)
         return
     agent = new_bj_agent(cfg, rng) if game == "blackjack" else new_agent(cfg, rng)
-    agent.min_epsilon = effective_floor(cfg, p.levels, p.explore_floor)
+    if game != "blackjack":   # blackjack keeps its own floor (blackjack.json)
+        agent.min_epsilon = effective_floor(cfg, p.levels, p.explore_floor)
     p.agents.append(AgentSlot(agent, game=game, seat=seat))
     p.agents.sort(key=lambda s: s.seat)
 
@@ -486,7 +487,7 @@ def format_stage2(report: PacingReport, cfg: GameConfig, label: str = "", steps:
 
 def with_overrides(cfg: GameConfig, slots_seats: int | None = None, hands_per_spin: float | None = None,
                    bet2_step: int | None = None, double_after_hit: bool = False,
-                   bet2_base: int | None = None) -> GameConfig:
+                   bet2_base: int | None = None, bj_set: dict | None = None) -> GameConfig:
     """A copy of the config for measuring proposals; the shipped config files are not touched."""
     econ, bj = cfg.econ, cfg.bj
     if bet2_base is not None:
@@ -499,7 +500,29 @@ def with_overrides(cfg: GameConfig, slots_seats: int | None = None, hands_per_sp
         bj = replace(bj, hands_per_spin=hands_per_spin)
     if double_after_hit:
         bj = replace(bj, double_after_hit=True)
+    if bj_set:
+        bj = replace(bj, **bj_set)
     return replace(cfg, economy=econ, blackjack=bj)
+
+
+def parse_bj_set(items: list[str] | None) -> dict:
+    """--bj alpha_min=0.001 --bj epsilon_min=0.01 ... typed like the Rules field they set."""
+    from dataclasses import fields
+    from .blackjack import Rules
+    types = {f.name: f.default for f in fields(Rules)}
+    out = {}
+    for item in items or []:
+        key, _, value = item.partition("=")
+        if key not in types:
+            raise SystemExit(f"--bj: unknown blackjack setting {key!r}")
+        default = types[key]
+        if isinstance(default, bool):
+            out[key] = value.lower() in ("1", "true", "yes", "on")
+        elif isinstance(default, tuple):
+            out[key] = tuple(int(v) for v in value.split(","))
+        else:
+            out[key] = type(default)(value)
+    return out
 
 
 def main() -> None:
@@ -519,11 +542,18 @@ def main() -> None:
     proposal.add_argument("--bet2-base", type=int, help="blackjack unit at Bet size II level 0, cents")
     proposal.add_argument("--double-after-hit", action="store_true")
     proposal.add_argument("--multipliers", help="bet multipliers, e.g. 1,2,4,8,12")
+    proposal.add_argument("--bj", action="append", metavar="KEY=VALUE",
+                          help="override a blackjack.json setting, e.g. --bj epsilon_min=0.01 (repeatable)")
+    proposal.add_argument("--no-ram-gpu", action="store_true",
+                          help="RAM and GPU are bought as usual but have no effect (replay 500, 1 update, no counting)")
     proposal.add_argument("--oracle", action="store_true",
                           help="upper bound: blackjack agents play basic strategy and the reference spread from the start")
     args = parser.parse_args()
+    bj_set = parse_bj_set(args.bj)
+    if args.no_ram_gpu:
+        bj_set["ram_gpu_effects"] = False
     cfg = with_overrides(load_game_config(), args.slots_seats, args.hands_per_spin, args.bet2_step,
-                         args.double_after_hit, args.bet2_base)
+                         args.double_after_hit, args.bet2_base, bj_set)
     if args.multipliers:
         cfg = replace(cfg, blackjack=replace(cfg.bj, bet_multipliers=tuple(int(m) for m in args.multipliers.split(","))))
     oracle = args.oracle
@@ -557,6 +587,14 @@ def main() -> None:
             ok = (not np.isfinite(slots)) or slots >= 1.5 * normal
             print(f"slots only / normal median: {slots / normal:.2f}x  (target: >= 1.5x, or no clear within 4 hours): "
                   f"{'PASS' if ok else 'MISS'}")
+            bare_cfg = replace(cfg, blackjack=replace(cfg.bj, ram_gpu_effects=False))
+            bare = run_seeds(seeds, args.workers, bare_cfg, stage2=True, order=order, oracle=oracle)
+            print()
+            print("RAM/GPU check: RAM and GPU bought as usual but with no effect (replay 500, 1 update, no counting)")
+            print(format_stage2(bare, bare_cfg, "no RAM/GPU effects", steps=False))
+            slow = bare.stage2_stats()[0]
+            ok = (not np.isfinite(slow)) or slow >= 1.1 * normal
+            print(f"no RAM/GPU / normal median: {slow / normal:.2f}x  (target: >= 1.1x): {'PASS' if ok else 'MISS'}")
 
 
 if __name__ == "__main__":

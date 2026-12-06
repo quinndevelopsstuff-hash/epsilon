@@ -96,11 +96,12 @@ Everything costs $2,000 in total. A purchase is refused if it would leave less t
 Bought with the **Blackjack table** in Stage 2. Each agent card then has a **Slots / Blackjack** switch. Every agent keeps a separate learned memory for each game, so switching back and forth loses nothing.
 
 - **Rules** (`app/blackjack.json`): 4 decks, reshuffled after 80% of the shoe is dealt, dealer stands on soft 17 and peeks for blackjack, blackjack pays 3:2, double on your first two cards, no splits, no surrender, no insurance.
-- **How it learns to play:** Q-learning over player total, dealer upcard and soft/hard, with hit, stand and double. It explores with the same epsilon schedule and floor slider as slots. After every hand it also replays a few random past moves from its memory: RAM sets the memory size (500 + 1,000 per level), and GPU sets the replays per hand (1 + level).
-- **Card counting** (RAM 3+): the agent keeps the Hi-Lo count, and learns per true count how much to bet: 1×, 2×, 4× or 8× the bet unit. Counting has no consequences yet.
+- **Pretrained start:** a new blackjack agent starts from a play table trained offline (`app/data/blackjack_pretrained.npz`, made by `python -m app.pretrain_blackjack`). It agrees with basic strategy on about 94% of decisions and loses about 0.9% per hand when it plays its best move, close to basic strategy itself. Its bet table starts empty.
+- **How it keeps learning:** Q-learning over player total, dealer upcard and soft/hard, with hit, stand and double. Blackjack has its own exploration: epsilon starts at 0.10, decays ×0.9995 per hand and stops at 0.02 (`app/blackjack.json`; the Stage 1 slider only affects slots). After every hand it also replays a few random past moves from its memory: RAM sets the memory size (500 + 1,000 per level), and GPU sets the replays per hand (1 + level).
+- **Card counting** (RAM 3+): the agent keeps the Hi-Lo count, and learns per true count how much to bet: 1× or 8× the bet unit. Each count starts at an estimate of −5% worth 1,000 hands, so it only bets up once real results show an edge. That takes far more hands than an agent plays in Stage 2. Counting has no consequences yet.
 - **The card** shows how close its play is to basic strategy, as a percentage. It also shows a grid of its hit/stand/double choices, an optional basic-strategy chart for comparison, and from RAM 3 the bet table and the live count.
 - **Slots limits from Stage 2:** at most **2 agents on slots** ("Slots are full" otherwise), and a slots bet never goes over $3. Bet size II raises only the blackjack bet unit.
-- Blackjack plays 0.5 hands per slots spin. A fresh blackjack agent loses money for a long time: it needs tens of thousands of hands to play well. See the Phase 3 appendix of the design doc.
+- Blackjack plays 0.5 hands per slots spin. With exploration a new agent loses about 5% per hand at first and about 2% once epsilon reaches its floor. Before pretraining, a fresh agent lost 20–27% per hand over its first thousand hands. See the Phase 3 appendix of the design doc.
 
 ### Upgrade shop (Stage 2)
 
@@ -114,7 +115,7 @@ Opens when Stage 1 is cleared. Same pricing and reserve rule, but the reserve is
 | GPU | 8 | $350 → $931 | Replays per hand = 1 + level | Blackjack table; GPU ≤ 2 + Power II |
 | Farm slots | 4 | $500 → $760 | One more agent per level (up to 6). New agents start on slots if a seat is free, otherwise on blackjack, or wait for the table | Power II ≥ the level |
 | Bet size II | 6 | $450 → $905 | Blackjack unit $3.00 + $0.25 × level | Bet size maxed |
-| Retrain | 1 | $740 | A free button per agent and game: wipes what it learned at that game and resets epsilon | Stage 1 cleared |
+| Retrain | 1 | $740 | A free button per agent and game: wipes what it learned at that game and resets epsilon (blackjack goes back to the pretrained table) | Stage 1 cleared |
 
 Stage 2 costs $19,999 in total. **Stage 2 is cleared** when everything is maxed; the page then shows "Stage 3 coming soon".
 
@@ -143,9 +144,11 @@ git pull && ./setup.sh
 ```bash
 .venv/bin/pytest
 .venv/bin/python -m app.balance     # balance report: 100 seeds x 5,000 spins
-.venv/bin/python -m app.pacing      # pacing bot: Stage 1 then Stage 2 over 100 seeds, plus the slots-only check
+.venv/bin/python -m app.pacing      # pacing bot: Stage 1 then Stage 2 over 100 seeds, plus the slots-only and RAM/GPU checks
 .venv/bin/python -m app.pacing --search 20   # compare the candidate Stage 2 buying orders
 .venv/bin/python -m app.blackjack_balance    # house edge, counting edge, learning speed by RAM/GPU
+.venv/bin/python -m app.blackjack_balance --diagnose   # return and agreement after 0/1k/10k/100k/1M hands (--empty-start: no pretraining)
+.venv/bin/python -m app.pretrain_blackjack   # retrain app/data/blackjack_pretrained.npz (fixed seed, about 30 s); rerun after changing the rules
 ```
 
 If you change `app/machines.json`, run the balance report; if you change `app/economy.json` or `app/blackjack.json`, run the pacing bot and the blackjack balance tool. The pacing bot can also measure proposals without editing any file: `--slots-seats`, `--hands-per-spin`, `--bet2-base`, `--bet2-step`, `--double-after-hit`, `--multipliers`, and `--oracle` (blackjack played perfectly from the start, as an upper bound). Both have tests with the targets, and the before/after numbers are in the appendices of [`docs/DESIGN.md`](docs/DESIGN.md).
@@ -164,7 +167,9 @@ app/
   agents.py             Agent interface + EpsilonGreedyAgent
   blackjack.py          shoe, hand rules, basic-strategy reference, Q-learning agent
   blackjack.json        blackjack rules and learning settings
-  blackjack_balance.py  edges and learning speed
+  blackjack_balance.py  edges, learning speed and the play-table diagnosis
+  pretrain_blackjack.py offline training of the starting play table
+  data/blackjack_pretrained.npz  the pretrained play table (committed)
   game.py               spins and hands, seats, tick loop, away play, catch-up, reset, Retrain
   balance.py            balance report across seeds
   shop.py               upgrade prices, rules and purchases

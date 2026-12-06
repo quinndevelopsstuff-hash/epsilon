@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from app import db
+from app.blackjack import load_pretrained
 from app.config import load_game_config
 from app.game import MemoryCache, load_players, tick
 from app.shop import (bet_cents, bj_unit_cents, check_assign, check_purchase, cost_dollars, reserve_unit_cents,
@@ -229,11 +230,14 @@ def test_retrain_wipes_only_the_chosen_game(app, client):
     state = post(client, "/api/retrain", {"slot": 0, "game": "blackjack"}).get_json()
     bj = memory(conn, 0, "blackjack")
     learned = json.loads(bj["state"])
-    assert bj["spins"] == 0 and learned["hands"] == 0 and learned["epsilon"] == CFG.epsilon_start
-    assert set(learned["q"]) == {CFG.bj.q_init} and sum(learned["visits"]) == 0
+    assert bj["spins"] == 0 and learned["hands"] == 0 and learned["epsilon"] == CFG.bj.epsilon_start
+    # back to the pretrained play table, not an empty one; the bet table starts empty
+    table = load_pretrained(CFG.bj)
+    assert learned["q"] == pytest.approx(table.q.tolist(), abs=1e-5) and learned["visits"] == table.visits.tolist()
+    assert learned["bet_counts"] == [0] * 7
     assert conn.execute("SELECT COUNT(*) FROM curve_points WHERE agent_id = ?", (bj_id,)).fetchone()[0] == 0
     assert tuple(memory(conn, 0, "slots")) == tuple(slots_before)
-    assert state["agents"][0]["epsilon"] == CFG.epsilon_start
+    assert state["agents"][0]["epsilon"] == CFG.bj.epsilon_start
     # Retrain is free and can be used again; slots memory of agent 2 is never touched either
     other = memory(conn, 1, "slots")
     assert post(client, "/api/retrain", {"slot": 0, "game": "slots"}).status_code == 200
