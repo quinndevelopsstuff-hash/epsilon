@@ -127,3 +127,44 @@ table.board { width: 100%; border-collapse: collapse; font-variant-numeric: tabu
   .board th, .board td { padding: 8px 4px; font-size: .9rem; }
   .board th { font-size: .75rem; white-space: normal; }
 }
+
+/* ---- Phase 3: Stage 2 shop, game selector, blackjack card ---- */
+.shop-stage { margin: 14px 0 0; font-size: 1rem; }
+.game-pick { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg-btn { background: transparent; color: var(--text); border-radius: 0; padding: 7px 14px; font-size: .9rem; }
+.seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+.seg-btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.seg-btn:disabled:not([aria-pressed="true"]) { color: var(--text-2); }
+.game-msg { min-width: 0; }
+.agent-waiting { margin: 10px 0 0; padding: 10px 12px; border-radius: 6px; background: var(--warn-bg); }
+.retrain-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 12px; }
+.retrain-btn { padding: 7px 12px; font-size: .9rem; }
+
+.bj-grids, .bj-basic > div { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-start; }
+table.bj-grid { border-collapse: collapse; font-size: .75rem; font-variant-numeric: tabular-nums; margin-top: 8px; }
+.bj-grid caption { text-align: left; font-size: .8rem; color: var(--text-2); padding-bottom: 2px; }
+.bj-grid th { font-weight: 500; color: var(--text-2); padding: 1px 3px; }
+.bj-grid tbody th { text-align: right; padding-right: 5px; white-space: nowrap; }
+.bj-grid td { width: 1.6em; height: 1.45em; text-align: center; font-weight: 650; border: 1px solid var(--surface); padding: 0; }
+.cell-h { background: #f3d7d7; color: #7a1d1d; }
+.cell-s { background: #d6ead8; color: #14532d; }
+.cell-d { background: #d7e5f8; color: #173f73; }
+b.cell-h, b.cell-s, b.cell-d { padding: 0 4px; border-radius: 3px; }
+@media (prefers-color-scheme: dark) {
+  .cell-h { background: #4a2323; color: #f6c9c9; }
+  .cell-s { background: #1f3b25; color: #c7ebcf; }
+  .cell-d { background: #1e3352; color: #cfe0f8; }
+}
+.bj-grid td.diff { outline: 2px solid var(--text); outline-offset: -2px; }
+label.compare { display: flex; gap: 8px; align-items: center; font-weight: 400; font-size: .9rem; margin: 10px 0 0; }
+label.compare input { display: inline; width: auto; margin: 0; }
+.bet-table { width: 100%; max-width: 420px; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.bet-table th, .bet-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+.bet-table th { color: var(--text-2); font-weight: 500; font-size: .8rem; }
+.bet-table .num { text-align: right; }
+.bet-table td.big { font-weight: 700; color: var(--accent); }
+@media (max-width: 480px) {
+  .bj-grid td { width: 1.45em; }
+  .bj-grid th { padding: 1px 2px; }
+}

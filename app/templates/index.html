@@ -3,7 +3,7 @@
 <section class="stats" aria-live="polite">
   <div class="stat"><span class="label">Bankroll</span><span class="value" id="bankroll">–</span></div>
   <div class="stat"><span class="label">Lifetime profit</span><span class="value" id="profit">–</span></div>
-  <div class="stat"><span class="label">Spins / second</span><span class="value" id="sps">–</span></div>
+  <div class="stat"><span class="label">Plays / second</span><span class="value" id="sps">–</span></div>
   <div class="stat"><span class="label">Play time</span><span class="value" id="playtime">–</span></div>
 </section>
 
@@ -15,10 +15,16 @@
   <button type="button" id="welcome-close" class="secondary">Dismiss</button>
 </section>
 
-<section class="card cleared" id="cleared" {% if not stage1.cleared %}hidden{% endif %}>
+<section class="card cleared" id="cleared2" {% if not stage2.cleared %}hidden{% endif %}>
+  <h2>Stage 2 cleared!</h2>
+  <p>You maxed every Stage 2 upgrade at <strong id="cleared2-time">{{ stage2.seconds | mmss if stage2.seconds is not none else '' }}</strong> of total play time.</p>
+  <p class="soon">Stage 3 coming soon.</p>
+</section>
+
+<section class="card cleared" id="cleared" {% if not stage1.cleared or stage2.cleared %}hidden{% endif %}>
   <h2>Stage 1 cleared!</h2>
   <p>You maxed every Stage 1 upgrade in <strong id="cleared-time">{{ stage1.seconds | mmss if stage1.seconds is not none else '' }}</strong> of play time.</p>
-  <p class="muted">Stage 2 coming soon.</p>
+  <p class="muted">Stage 2 is open: the blackjack table and new upgrades are in the shop.</p>
 </section>
 
 <section class="card status-card" id="status-card">
@@ -31,9 +37,15 @@
     <h2>Upgrade shop</h2>
     <span class="muted small" id="bet-line"></span>
   </div>
-  <p class="muted small">Upgrades are paid from your bankroll. A purchase must leave at least {{ reserve_bets }} bets in reserve. Upgrades are kept if you reset.</p>
-  <p class="soon" id="shop-soon" {% if not stage1.cleared %}hidden{% endif %}>Stage 2 coming soon</p>
+  <p class="muted small">Upgrades are paid from your bankroll. A purchase must leave at least {{ reserve_bets }} bets in reserve (blackjack bet units in Stage 2). Upgrades are kept if you reset.</p>
+  <p class="soon" id="shop-soon" {% if not stage2.cleared %}hidden{% endif %}>Stage 3 coming soon</p>
+  <h3 class="shop-stage" id="shop1-head" {% if not stage1.cleared %}hidden{% endif %}>Stage 1</h3>
   <div id="shop" class="shop"></div>
+  <div id="shop2-wrap" {% if not stage1.cleared %}hidden{% endif %}>
+    <h3 class="shop-stage">Stage 2</h3>
+    <p class="muted small">At most <span id="slots-seats">2</span> agents can play slots, at a $3.00 bet at most. Extra agents play blackjack.</p>
+    <div id="shop2" class="shop"></div>
+  </div>
 </section>
 
 <section class="card" id="explore-card" hidden>
@@ -52,18 +64,49 @@
   <section class="card agent">
     <div class="card-head">
       <h2 class="agent-name">Agent</h2>
-      <span class="muted small"><span class="agent-eps"></span> · <span class="agent-spins"></span></span>
+      <span class="muted small agent-sub"><span class="agent-eps"></span> · <span class="agent-spins"></span></span>
     </div>
-    <h3>What it thinks each machine returns</h3>
-    <p class="muted small">Average payout per $1 bet so far. Above the dashed line ($1.00) a machine makes money. The true odds are hidden.</p>
-    <div class="machines"></div>
-    <h3>Learning curve</h3>
-    <p class="muted small">Return per $1 over its last <span class="agent-window">500</span> spins.</p>
-    <div class="chart-wrap">
-      <canvas class="curve" role="img" aria-label="Learning curve: rolling return per dollar against spins played"></canvas>
-      <div class="tip" hidden></div>
+    <div class="game-pick" hidden>
+      <div class="seg" role="group" aria-label="Game">
+        <button type="button" class="seg-btn" data-game="slots" aria-pressed="false">Slots</button>
+        <button type="button" class="seg-btn" data-game="blackjack" aria-pressed="false">Blackjack</button>
+      </div>
+      <span class="muted small game-msg" aria-live="polite"></span>
     </div>
-    <p class="muted small agent-latest"></p>
+    <p class="agent-waiting" hidden></p>
+    <div class="slots-view">
+      <h3>What it thinks each machine returns</h3>
+      <p class="muted small">Average payout per $1 bet so far. Above the dashed line ($1.00) a machine makes money. The true odds are hidden.</p>
+      <div class="machines"></div>
+    </div>
+    <div class="bj-view" hidden>
+      <h3>How it plays <span class="bj-agree"></span></h3>
+      <p class="muted small">Its current choice on the first two cards: <b class="cell-h">H</b> hit, <b class="cell-s">S</b> stand, <b class="cell-d">D</b> double. Agreement is the share of decisions, weighted by how often each comes up, where it plays like basic strategy.</p>
+      <div class="bj-grids"></div>
+      <label class="compare"><input type="checkbox" class="bj-compare"> Compare with basic strategy</label>
+      <div class="bj-basic" hidden></div>
+      <div class="bet-panel" hidden>
+        <h3>Bet table</h3>
+        <p class="muted small bj-count"></p>
+        <table class="bet-table">
+          <thead><tr><th>True count</th><th class="num">Bets</th><th class="num">Result per bet</th><th class="num">Hands</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="curve-view">
+      <h3>Learning curve</h3>
+      <p class="muted small">Return per $1 over its last <span class="agent-window">500</span> <span class="agent-unit">spins</span>.</p>
+      <div class="chart-wrap">
+        <canvas class="curve" role="img" aria-label="Learning curve: rolling return per dollar against plays"></canvas>
+        <div class="tip" hidden></div>
+      </div>
+      <p class="muted small agent-latest"></p>
+    </div>
+    <div class="retrain-row" hidden>
+      <button type="button" class="secondary retrain-btn">Retrain</button>
+      <span class="muted small retrain-msg">Wipes what it learned at this game and resets epsilon. Its other game is kept.</span>
+    </div>
   </section>
 </template>
 {% endblock %}

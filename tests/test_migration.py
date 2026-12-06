@@ -38,7 +38,7 @@ def test_phase1_database_upgrades_in_place(tmp_path):
 
     assert db.init_db(path) == 1
     conn = db.connect(path)
-    assert db.schema_version(conn) == db.LATEST_VERSION == 2
+    assert db.schema_version(conn) == db.LATEST_VERSION == 3
     assert (tmp_path / "epsilon.db.v1.bak").exists()
 
     after = conn.execute(
@@ -56,8 +56,12 @@ def test_phase1_database_upgrades_in_place(tmp_path):
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
+    # Phase 3: each agent gets a seat on slots.
+    assert [tuple(r) for r in conn.execute("SELECT player_id, slot, game FROM seats ORDER BY player_id")] == \
+        [(1, 0, "slots"), (2, 0, "slots")]
+
     # Running it again changes nothing.
-    assert db.init_db(path) == 2
+    assert db.init_db(path) == 3
 
 
 def test_migrated_accounts_keep_playing(tmp_path):
@@ -79,6 +83,66 @@ def test_migrated_accounts_keep_playing(tmp_path):
     conn = db.connect(path)
     tick(conn, app.config["GAME"], np.random.default_rng(0))
     assert conn.execute("SELECT spins FROM agents WHERE id = 10").fetchone()[0] == 5001
+
+
+def make_phase2_db(path):
+    """A database as Phase 2 left it: schema v2, a player with upgrades, two agents, curves and a Stage 1 clear."""
+    make_phase1_db(path)
+    conn = db.connect(path)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN")
+    db.MIGRATIONS[2](conn)
+    conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
+    conn.execute("INSERT INTO schema_version VALUES (2)")
+    conn.execute("COMMIT")
+    conn.execute("PRAGMA foreign_keys = ON")
+    levels = {"power": 6, "cpu": 8, "bet": 8, "second_agent": 1, "exploration": 1}
+    conn.executemany("INSERT INTO upgrades (player_id, name, level) VALUES (1, ?, ?)", levels.items())
+    conn.execute("UPDATE players SET active_seconds = 2500, stage1_seconds = 2400, explore_floor = 0.01 WHERE id = 1")
+    state = {"n_arms": 5, "epsilon": 0.05, "decay": 0.9995, "min_epsilon": 0.01,
+             "counts": [1, 2, 3, 4, 900], "values": [0.9, 0.9, 0.9, 0.9, 1.2]}
+    conn.execute("""INSERT INTO agents (id, player_id, game, slot, kind, state, spins, recent_returns)
+                    VALUES (11, 1, 'slots', 1, 'epsilon_greedy', ?, 910, '[1.0, 2.0]')""", (json.dumps(state),))
+    conn.execute("INSERT INTO curve_points (player_id, agent_id, spins, rolling_return) VALUES (1, 11, 900, 1.12)")
+    conn.close()
+
+
+def test_phase2_database_upgrades_to_v3_in_place(tmp_path):
+    path = tmp_path / "epsilon.db"
+    make_phase2_db(path)
+    query = "SELECT id, bankroll_cents, lifetime_profit_cents, spins, active_seconds, stage1_seconds FROM players"
+    before = [tuple(r) for r in sqlite3.connect(path).execute(query)]
+    agents_before = [tuple(r) for r in sqlite3.connect(path).execute("SELECT * FROM agents ORDER BY id")]
+    curves_before = [tuple(r) for r in sqlite3.connect(path).execute("SELECT * FROM curve_points ORDER BY id")]
+
+    assert db.init_db(path) == 2
+    assert (tmp_path / "epsilon.db.v2.bak").exists()
+    backup = sqlite3.connect(tmp_path / "epsilon.db.v2.bak")
+    assert backup.execute("SELECT version FROM schema_version").fetchone()[0] == 2
+    conn = db.connect(path)
+    assert db.schema_version(conn) == 3
+    assert [tuple(r) for r in conn.execute(query)] == before
+    assert [tuple(r) for r in conn.execute("SELECT * FROM agents ORDER BY id")] == agents_before
+    assert [tuple(r) for r in conn.execute("SELECT * FROM curve_points ORDER BY id")] == curves_before
+    assert {r["name"]: r["level"] for r in conn.execute("SELECT name, level FROM upgrades WHERE player_id = 1")} == \
+        {"power": 6, "cpu": 8, "bet": 8, "second_agent": 1, "exploration": 1}
+    assert [tuple(r) for r in conn.execute("SELECT player_id, slot, game FROM seats ORDER BY player_id, slot")] == \
+        [(1, 0, "slots"), (1, 1, "slots"), (2, 0, "slots")]
+    p = conn.execute("SELECT stage2_seconds, hands, away_hands FROM players WHERE id = 1").fetchone()
+    assert tuple(p) == (None, 0, 0)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    # The account plays on: both agents, Stage 2 shop open, leaderboard place kept.
+    app = create_app(Settings(secret_key="x" * 64, invite_code=INVITE, db_path=path), start_ticker=False,
+                     test_config={"TESTING": True})
+    client = app.test_client()
+    assert login(client, username="alice").status_code == 302
+    state = client.get("/api/state").get_json()
+    assert state["stage1"]["cleared"] and [a["game"] for a in state["agents"]] == ["slots", "slots"]
+    assert state["agents"][1]["curve"] == [[900, 1.12]]
+    assert [r["name"] for r in state["shop2"]][0] == "blackjack"
+    html = client.get("/leaderboard?tab=stage1").get_data(as_text=True)
+    assert "Alice" in html and "40:00" in html
 
 
 def test_new_database_is_created_at_the_latest_version(tmp_path):

@@ -1,0 +1,23 @@
+{
+  "_comment": "Blackjack rules and learning settings. Check with: python -m app.blackjack_balance. Rules the balance pass may tune: decks (4-8), penetration (0.65-0.80), dealer_hits_soft17. Fixed rules: blackjack pays 3:2, double on any first two cards, no splits, no surrender, no insurance, dealer peeks for blackjack. Pacing may tune: hands_per_spin (0.5-1), the alpha schedule (alpha = alpha_start / (1 + alpha_decay * visits), floor alpha_min), replay_batch and replay_weight, bet_multipliers (up to 12x). The Bet size II step is in economy.json.",
+  "decks": 4,
+  "penetration": 0.8,
+  "dealer_hits_soft17": false,
+  "blackjack_pays": 1.5,
+  "hands_per_spin": 0.5,
+  "alpha_start": 0.1,
+  "alpha_decay": 0.1,
+  "alpha_min": 0.002,
+  "q_init": 1.0,
+  "replay_batch": 2,
+  "replay_weight": 1.0,
+  "bet_multipliers": [
+    1,
+    2,
+    4,
+    8
+  ],
+  "bet_unlock_ram": 3,
+  "replay_base": 500,
+  "replay_per_ram": 1000
+}

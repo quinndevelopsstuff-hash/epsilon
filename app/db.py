@@ -107,8 +107,27 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX idx_curve_agent ON curve_points (agent_id, spins)")
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """Phase 3: each agent seat plays one game; agents rows become one learned memory per (seat, game)."""
+    conn.execute("""
+        CREATE TABLE seats (
+            player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+            slot      INTEGER NOT NULL,
+            game      TEXT    NOT NULL DEFAULT 'slots',   -- slots | blackjack | idle
+            PRIMARY KEY (player_id, slot)
+        )""")
+    conn.execute("INSERT INTO seats (player_id, slot, game) SELECT player_id, slot, 'slots' FROM agents WHERE game = 'slots'")
+    for column in (
+        "stage2_seconds REAL",                         # active_seconds when Stage 2 was cleared
+        "hands INTEGER NOT NULL DEFAULT 0",            # blackjack hands played (spins counts slots)
+        "away_hands INTEGER NOT NULL DEFAULT 0",
+    ):
+        conn.execute(f"ALTER TABLE players ADD COLUMN {column}")
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v2,
+    3: _migrate_v3,
 }
 LATEST_VERSION = max(MIGRATIONS)
 

@@ -133,7 +133,7 @@ def test_welcome_back_shows_once(app, client):
     catch_up(conn, CFG, now=now)
     p = conn.execute("SELECT away_spins, away_profit_cents FROM players").fetchone()
     welcome = client.get("/api/state").get_json()["welcome"]
-    assert welcome == {"seconds": 7200.0, "spins": p["away_spins"], "profit": p["away_profit_cents"] / 100}
+    assert welcome == {"seconds": 7200.0, "spins": p["away_spins"], "hands": 0, "profit": p["away_profit_cents"] / 100}
     assert client.get("/api/state").get_json()["welcome"] is None
 
 

@@ -1,6 +1,7 @@
 """Epsilon: an idle game where ML agents gamble for the player."""
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 from datetime import timedelta
@@ -9,7 +10,7 @@ from flask import Flask, g, render_template
 
 from . import db
 from .config import Settings, load_game_config
-from .game import Presence, Ticker
+from .game import MemoryCache, Presence, Ticker
 from .security import (LocalProxyFix, RateLimiter, SessionInterface, check_csrf, csrf_token,
                        set_security_headers)
 
@@ -58,6 +59,7 @@ def create_app(settings: Settings | None = None, start_ticker: bool | None = Non
     db.init_db(settings.db_path)  # creates or migrates the schema
     presence = Presence(app.config["GAME"].econ.active_window_seconds)
     app.extensions["presence"] = presence
+    app.extensions["bj_cache"] = MemoryCache()  # blackjack memories between ticks (shared with the ticker)
 
     from .auth import bp as auth_bp, load_current_user
     from .routes import bp as main_bp
@@ -95,9 +97,11 @@ def create_app(settings: Settings | None = None, start_ticker: bool | None = Non
     if start_ticker is None:
         start_ticker = os.environ.get("EPSILON_NO_TICKER") != "1"
     if start_ticker:
-        ticker = Ticker(settings.db_path, app.config["GAME"], settings.game_speed, presence=presence)
+        ticker = Ticker(settings.db_path, app.config["GAME"], settings.game_speed, presence=presence,
+                        cache=app.extensions["bj_cache"])
         ticker.start()
         app.extensions["ticker"] = ticker
+        atexit.register(ticker.stop)  # saves blackjack memories when the worker exits
 
     log.info("Epsilon ready (db=%s, game_speed=%s)", settings.db_path, settings.game_speed)
     return app

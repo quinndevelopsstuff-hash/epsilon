@@ -1,5 +1,6 @@
-// Game page: polls /api/state once per second and renders the stats, shop, exploration slider,
-// and one card per agent (machine estimates + learning curve).
+// Game page: polls /api/state once per second and renders the stats, shop (Stage 1 and 2),
+// exploration slider, and one card per agent: its game, what it has learned there (machine
+// estimates for slots; play grid, agreement and bet table for blackjack) and its learning curve.
 (function () {
   "use strict";
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
@@ -41,7 +42,7 @@
   }
   class Curve {
     constructor(canvas, tip) {
-      this.canvas = canvas; this.tip = tip; this.points = []; this.hover = null;
+      this.canvas = canvas; this.tip = tip; this.points = []; this.hover = null; this.unit = "spins";
       const onHover = (ev) => this.onHover(ev);
       canvas.addEventListener("mousemove", onHover);
       canvas.addEventListener("touchstart", onHover, { passive: true });
@@ -84,7 +85,7 @@
       for (const t of L.xTicks) ctx.fillText(t >= 1000 ? (t / 1000).toLocaleString() + "k" : String(t), L.x(t), h - PAD.b + 6);
       if (pts.length < 2) {
         ctx.textBaseline = "middle";
-        ctx.fillText("The curve appears after a few hundred spins.", w / 2, h / 2);
+        ctx.fillText("The curve appears after a few hundred " + this.unit + ".", w / 2, h / 2);
         return;
       }
       ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.lineJoin = "round";
@@ -110,7 +111,7 @@
       this.hover = best;
       const p = this.points[best], tip = this.tip;
       tip.hidden = false;
-      tip.textContent = p[0].toLocaleString() + " spins · $" + p[1].toFixed(3) + " per $1";
+      tip.textContent = p[0].toLocaleString() + " " + this.unit + " · $" + p[1].toFixed(3) + " per $1";
       tip.style.left = Math.min(Math.max(L.x(p[0]) - tip.offsetWidth / 2, 0), rect.width - tip.offsetWidth) + "px";
       tip.style.top = Math.max(L.y(p[1]) - tip.offsetHeight - 10, 0) + "px";
       this.draw();
@@ -122,16 +123,77 @@
   const BAR_MAX = 1.6; // x-axis max (return per $1); estimates above are clamped
   const agentsEl = $("agents");
   const agentViews = [];
-  function makeAgentView() {
+  function makeAgentView(slot) {
     const node = $("agent-tpl").content.firstElementChild.cloneNode(true);
     agentsEl.appendChild(node);
+    const q = (sel) => node.querySelector(sel);
     const view = {
-      node,
-      machines: node.querySelector(".machines"),
-      curve: new Curve(node.querySelector("canvas"), node.querySelector(".tip")),
+      node, slot, game: null,
+      machines: q(".machines"),
+      curve: new Curve(q("canvas"), q(".tip")),
+      grids: q(".bj-grids"), basic: q(".bj-basic"), compare: q(".bj-compare"),
+      betBody: q(".bet-table tbody"),
     };
+    node.querySelectorAll(".seg-btn").forEach((b) => b.addEventListener("click", () => assign(view, b.dataset.game)));
+    q(".retrain-btn").addEventListener("click", () => retrainAgent(view));
+    view.compare.addEventListener("change", () => { if (state) renderAgents(state); });
     agentViews.push(view);
     return view;
+  }
+
+  // Blackjack play grid: rows of player totals, columns of dealer upcards 2..A.
+  const UPCARDS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "A"];
+  function gridTable(caption, rows, firstTotal, prefix, compareRows) {
+    const t = document.createElement("table");
+    t.className = "bj-grid";
+    const cap = document.createElement("caption"); cap.textContent = caption; t.appendChild(cap);
+    const head = t.createTHead().insertRow();
+    const corner = document.createElement("th"); corner.textContent = ""; head.appendChild(corner);
+    for (const u of UPCARDS) { const th = document.createElement("th"); th.scope = "col"; th.textContent = u; head.appendChild(th); }
+    const body = t.createTBody();
+    rows.forEach((row, i) => {
+      const tr = body.insertRow();
+      const th = document.createElement("th"); th.scope = "row"; th.textContent = prefix + (firstTotal + i); tr.appendChild(th);
+      row.forEach((c, j) => {
+        const td = tr.insertCell();
+        td.textContent = c;
+        td.className = "cell-" + c.toLowerCase();
+        if (compareRows && compareRows[i][j] !== c) { td.classList.add("diff"); td.title = "Basic strategy: " + compareRows[i][j]; }
+      });
+    });
+    return t;
+  }
+  function renderGrids(el, grid, compareGrid) {
+    const key = JSON.stringify([grid, compareGrid]);
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    el.textContent = "";
+    el.append(gridTable("Hard totals", grid.hard, 5, "", compareGrid && compareGrid.hard),
+              gridTable("Soft totals (with an ace counted as 11)", grid.soft, 13, "A+", compareGrid && compareGrid.soft));
+    // soft rows read better as A+2 .. A+9
+    el.querySelectorAll("table:last-child tbody th").forEach((th, i) => { th.textContent = "A+" + (i + 2); });
+  }
+  function renderBetTable(view, bj) {
+    const panel = view.node.querySelector(".bet-panel");
+    panel.hidden = !bj.counting;
+    if (!bj.counting) return;
+    const c = bj.count;
+    view.node.querySelector(".bj-count").textContent = c ?
+      "Running count " + (c.running > 0 ? "+" : "") + c.running + " · true count " + (c.true > 0 ? "+" : "") + c.true +
+      " · " + c.decks_left + " decks left in the shoe" : "The count appears once it has played a hand.";
+    const body = view.betBody;
+    if (body.rows.length !== bj.bet_table.length) {
+      body.textContent = "";
+      for (let i = 0; i < bj.bet_table.length; i++) { const tr = body.insertRow(); for (let k = 0; k < 4; k++) tr.insertCell(); }
+    }
+    bj.bet_table.forEach((b, i) => {
+      const cells = body.rows[i].cells;
+      cells[0].textContent = b.bucket;
+      cells[1].textContent = b.multiplier + "×"; cells[1].className = "num" + (b.multiplier > 1 ? " big" : "");
+      cells[2].textContent = b.hands ? (b.estimate > 0 ? "+" : "") + (b.estimate * 100).toFixed(1) + "%" : "–";
+      cells[2].className = "num " + (b.hands ? (b.estimate > 0 ? "pos" : "neg") : "muted");
+      cells[3].textContent = b.hands.toLocaleString(); cells[3].className = "num muted";
+    });
   }
   function renderMachines(el, machines) {
     if (el.children.length !== machines.length) {
@@ -166,29 +228,94 @@
   }
   function renderAgents(s) {
     s.agents.forEach((a, i) => {
-      const v = agentViews[i] || makeAgentView();
-      v.node.querySelector(".agent-name").textContent = a.name;
-      v.node.querySelector(".agent-eps").textContent = "ε " + a.epsilon.toFixed(3);
-      v.node.querySelector(".agent-spins").textContent = a.spins.toLocaleString() + " spins";
-      v.node.querySelector(".agent-window").textContent = s.rolling_window;
-      v.node.querySelector(".agent-latest").textContent = a.rolling_return == null ? "" :
-        "Latest: $" + a.rolling_return.toFixed(3) + " back per $1 (over its last " + Math.min(a.spins, s.rolling_window).toLocaleString() + " spins).";
-      renderMachines(v.machines, a.machines);
+      const v = agentViews[i] || makeAgentView(a.slot);
+      const q = (sel) => v.node.querySelector(sel);
+      const playing = a.game !== "idle", bj = a.game === "blackjack";
+      const unit = bj ? "hands" : "spins";
+      v.node.classList.toggle("is-bj", bj);
+      q(".agent-name").textContent = a.name + (s.stage1.cleared ? (bj ? " · Blackjack" : playing ? " · Slots" : " · Waiting") : "");
+      q(".agent-sub").hidden = !playing;
+      q(".game-pick").hidden = !s.stage1.cleared;
+      v.node.querySelectorAll(".seg-btn").forEach((b) => {
+        const opt = a.options[b.dataset.game];
+        b.setAttribute("aria-pressed", String(a.game === b.dataset.game));
+        b.disabled = switching !== null || (a.game !== b.dataset.game && !opt.ok);
+        b.title = opt.ok ? "Play " + b.dataset.game : opt.message;
+      });
+      const refusal = Object.entries(a.options).find(([g, o]) => g !== a.game && !o.ok);
+      if (v.msgUntil === undefined || Date.now() > v.msgUntil) q(".game-msg").textContent = refusal ? refusal[1].message : "";
+      q(".agent-waiting").hidden = playing;
+      q(".agent-waiting").textContent = a.waiting || "";
+      q(".slots-view").hidden = !playing || bj;
+      q(".bj-view").hidden = !bj;
+      q(".curve-view").hidden = !playing;
+      q(".retrain-row").hidden = !playing || !s.retrain_owned;
+      if (!playing) return;
+      q(".agent-eps").textContent = "ε " + a.epsilon.toFixed(3);
+      q(".agent-spins").textContent = a.spins.toLocaleString() + " " + unit;
+      q(".agent-window").textContent = s.rolling_window;
+      q(".agent-unit").textContent = unit;
+      q(".retrain-btn").textContent = "Retrain " + (bj ? "blackjack" : "slots");
+      q(".agent-latest").textContent = a.rolling_return == null ? "" :
+        "Latest: $" + a.rolling_return.toFixed(3) + " back per $1 (over its last " + Math.min(a.spins, s.rolling_window).toLocaleString() + " " + unit + ").";
+      if (bj) {
+        const b = a.blackjack;
+        q(".bj-agree").textContent = "· " + (b.agreement * 100).toFixed(1) + "% like basic strategy";
+        const compare = v.compare.checked && s.basic_grid;
+        q(".compare").hidden = !s.basic_grid;
+        renderGrids(v.grids, b.grid, compare ? s.basic_grid : null);
+        v.basic.hidden = !compare;
+        if (compare) {
+          if (!v.basic.firstChild) {
+            const h = document.createElement("h3"); h.textContent = "Basic strategy (for comparison; the agent never sees it)";
+            const inner = document.createElement("div"); v.basic.append(h, inner);
+          }
+          renderGrids(v.basic.lastChild, s.basic_grid, null);
+        }
+        renderBetTable(v, b);
+      } else {
+        renderMachines(v.machines, a.machines);
+      }
+      v.curve.unit = unit;
       v.curve.points = a.curve;
       v.curve.draw();
     });
+  }
+  let switching = null;
+  async function assign(view, game) {
+    if (switching !== null) return;
+    switching = view.slot;
+    try {
+      const r = await post("/api/assign", { slot: view.slot, game });
+      if (r.ok) render(r.data);
+      else { view.node.querySelector(".game-msg").textContent = r.data.error || "Couldn't switch."; view.msgUntil = Date.now() + 4000; }
+    } finally { switching = null; if (state) renderAgents(state); }
+  }
+  async function retrainAgent(view) {
+    const a = state && state.agents.find((x) => x.slot === view.slot);
+    if (!a || a.game === "idle") return;
+    if (!window.confirm("Retrain " + a.name + " at " + a.game + "? It forgets everything it learned there.")) return;
+    const r = await post("/api/retrain", { slot: view.slot, game: a.game });
+    if (r.ok) render(r.data);
+    else view.node.querySelector(".retrain-msg").textContent = r.data.error || "Couldn't retrain.";
   }
   window.addEventListener("resize", () => agentViews.forEach((v) => v.curve.draw()));
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => agentViews.forEach((v) => v.curve.draw()));
 
   // ---------- shop ----------
-  const shopEl = $("shop");
   const shopRows = {};
   let buying = null;
   function renderShop(s) {
-    $("shop-soon").hidden = !s.stage1.cleared;
-    $("bet-line").textContent = "Bet $" + s.bet.toFixed(2);
-    for (const u of s.shop) {
+    $("shop-soon").hidden = !s.stage2.cleared;
+    $("shop1-head").hidden = !s.stage1.cleared;
+    $("shop2-wrap").hidden = !s.stage1.cleared;
+    $("slots-seats").textContent = s.slots_seats;
+    $("bet-line").textContent = "Bet $" + s.bet.toFixed(2) + (s.blackjack_owned ? " · blackjack unit $" + s.unit.toFixed(2) : "");
+    renderShopRows($("shop"), s.shop);
+    renderShopRows($("shop2"), s.shop2);
+  }
+  function renderShopRows(shopEl, rows) {
+    for (const u of rows) {
       let row = shopRows[u.name];
       if (!row) {
         const el = document.createElement("div");
@@ -217,7 +344,7 @@
       if (busy) row.btn.textContent = "Buying…";
       else if (u.can_buy) row.btn.textContent = "Buy $" + u.next_cost.toLocaleString();
       else if (u.reason === "maxed") row.btn.textContent = "Maxed";
-      else row.btn.textContent = u.message + (u.next_cost != null && u.reason !== "requires" ? " · $" + u.next_cost.toLocaleString() : "");
+      else row.btn.textContent = u.message + (u.next_cost != null && (u.reason === "cash" || u.reason === "reserve") ? " · $" + u.next_cost.toLocaleString() : "");
       row.btn.title = u.can_buy ? "Buy " + u.label + " level " + (u.level + 1) : u.message;
     }
   }
@@ -257,8 +384,11 @@
 
   // ---------- welcome back ----------
   function showWelcome(w) {
+    const plays = [];
+    if (w.spins || !w.hands) plays.push(w.spins.toLocaleString() + " spins");
+    if (w.hands) plays.push(w.hands.toLocaleString() + " hands of blackjack");
     $("welcome-text").textContent = "You were away for " + duration(w.seconds) + ". Your agents played " +
-      w.spins.toLocaleString() + " spins at half speed and " + (w.profit >= 0 ? "made " : "lost ") + money(Math.abs(w.profit)) + ".";
+      plays.join(" and ") + " at half speed and " + (w.profit >= 0 ? "made " : "lost ") + money(Math.abs(w.profit)) + ".";
     $("welcome").hidden = false;
   }
   $("welcome-close").addEventListener("click", () => { $("welcome").hidden = true; });
@@ -270,16 +400,22 @@
     const profit = $("profit");
     profit.textContent = money(s.lifetime_profit);
     profit.className = "value " + (s.lifetime_profit > 0 ? "pos" : s.lifetime_profit < 0 ? "neg" : "");
-    $("sps").textContent = (+s.spins_per_second.toFixed(2)).toString();
+    $("sps").textContent = (+(s.spins_per_second + s.hands_per_second).toFixed(2)).toString();
     $("playtime").textContent = mmss(s.active_seconds);
     if (s.welcome) showWelcome(s.welcome);
-    if (s.stage1.cleared) { $("cleared").hidden = false; $("cleared-time").textContent = mmss(s.stage1.seconds); }
+    $("cleared").hidden = !s.stage1.cleared || s.stage2.cleared;
+    if (s.stage1.cleared) $("cleared-time").textContent = mmss(s.stage1.seconds);
+    $("cleared2").hidden = !s.stage2.cleared;
+    if (s.stage2.cleared) $("cleared2-time").textContent = mmss(s.stage2.seconds);
     const card = $("status-card"), btn = $("reset-btn");
-    const n = s.agents.length;
+    const n = s.agents.filter((a) => a.game !== "idle").length;
     if (s.active) {
       const resets = s.resets ? " · " + s.resets + " reset" + (s.resets === 1 ? "" : "s") : "";
+      const parts = [];
+      if (s.spins_per_second) parts.push((+s.spins_per_second.toFixed(2)) + " spins a second at $" + s.bet.toFixed(2) + " a bet");
+      if (s.hands_per_second) parts.push((+s.hands_per_second.toFixed(2)) + " blackjack hands a second at $" + s.unit.toFixed(2) + " a unit");
       $("status").textContent = (n > 1 ? "Your " + n + " agents are" : "Your agent is") + " playing " +
-        (+s.spins_per_second.toFixed(2)) + " spins a second at $" + s.bet.toFixed(2) + " a bet." + resets;
+        (parts.join(" and ") || "nothing yet") + "." + resets;
       card.classList.remove("broke"); btn.hidden = true;
     } else {
       $("status").textContent = "Out of money: the bankroll can't cover a $" + s.bet.toFixed(2) + " bet, so " +

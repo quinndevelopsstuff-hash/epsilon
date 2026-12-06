@@ -293,3 +293,163 @@ What a stricter reserve does (100 seeds, everything else as in the first tuning)
 | **Reserve 50 bets and 1.15 ticks/s (adopted)** | **39.9** | **33.9-48.4** | **35%** | **0.5** |
 
 The reserve is now 50 bets and the tick rate 1.15 a second. Resets still happen in about a third of runs, almost all once or twice early on, while the first agent is learning; the pacing numbers include them. If they should go further, the options are making Reset cost something (for example restore $50, or a cooldown) or counting resets on the Stage 1 leaderboard.
+
+## Appendix: Phase 3 (blackjack, Q-learning, Stage 2 shop)
+
+### Built in Phase 3
+
+- **Blackjack** (`app/blackjack.py`, rules in `app/blackjack.json`): 4 decks, reshuffle at 80% penetration, dealer stands on soft 17, blackjack pays 3:2, dealer peeks, double on the first two cards only, no splits, surrender or insurance. A hand that reaches 21 stands by itself. NumPy RNG, Hi-Lo running count kept by the shoe, true count = running count / decks left, truncated toward zero.
+- **Q-learning agent** (`BlackjackAgent`, kind `q_blackjack`). Play table: 18 totals (4-21) x 10 upcards (2-11) x soft flag, actions hit/stand/double, reward = profit per bet, update `Q += alpha * (r + max Q(s') - Q)` with no discount (double is not a next action). Epsilon-greedy with the same schedule and floor slider as slots. The agent never reads the basic-strategy chart; a test replaces the chart with a failure and trains the agent.
+  - **Alpha schedule:** per (state, action), `alpha = alpha_start / (1 + alpha_decay x visits)`, starting at 0.10 and floored at 0.002. A single global decay (the brief's first suggestion, floor 0.01) plateaued around 82% agreement: rare actions got too few updates before alpha had decayed, and replay at a high alpha locked in bad early estimates.
+  - **Optimistic start:** every Q value starts at 1.0, so each action gets tried in each state before the table settles.
+  - **Experience replay:** buffer of 500 + 1,000 x RAM transitions (in memory only); each hand runs 1 + GPU extra updates of `replay_batch` (2) samples, each scaled by `replay_weight / batch` so replay sharpens rather than dominates.
+  - **Bet table** (from RAM 3): one estimate per true-count bucket (<=-2, -1, 0, 1, 2, 3, >=4) of profit per unit, shrunk toward a prior of -5% worth 100 hands. The greedy choice is the largest multiplier (8x) when the estimate is positive, otherwise 1x. Multipliers are not explored: random 8x bets in negative counts lost far more than the count gains.
+  - Bet = unit x multiplier, clipped to cash; a double needs cash for a second bet. Unit = $3.00 + $0.25 x Bet size II level. Once Stage 1 is cleared the reserve rule is 50 x the blackjack unit.
+- **Seats.** A new `seats` table maps each agent seat to a game. Each agent keeps a separate memory per game (`agents` rows keyed by player, slot and game), so moving an agent from slots to blackjack and back resumes both. Slots allow at most 2 seats ("Slots are full (2 seats)") and bets of at most $3. Farm agents start on slots if a seat is free, otherwise blackjack, otherwise they wait for the table.
+- **Memory cache.** Blackjack agents live in an in-memory `MemoryCache` (replay buffer and shoe never touch SQLite). The Q-table and bet table are written every 10 ticks, on shutdown (atexit) and when the tick loop stops.
+- **Stage 2 shop** (below), the game selector on each agent card with the refusal reason, the blackjack card (agreement, learned play grid, basic chart to compare after the table is bought, bet table with hands and estimates per count), Retrain buttons, a "Stage 2 time" leaderboard tab and a Hands column. Stage 2 clear shows "Stage 3 coming soon".
+- **Schema v3** migration (backup first): `seats`, plus `players.stage2_seconds`, `hands` and `away_hands`. Phase 1 and Phase 2 databases migrate in place.
+- **Balance tool** `python -m app.blackjack_balance` and the pacing bot's Stage 2 mode (`python -m app.pacing`, `--search`, proposal flags).
+
+### Stage 2 shop (as shipped)
+
+Prices are as specified; level n + 1 costs `round(base x 1.15^n)`.
+
+| Upgrade | Levels | Costs per level | Total | Effect | Requirement |
+| --- | --- | --- | --- | --- | --- |
+| Blackjack table | 1 | $400 | $400 | Agents can play blackjack | Stage 1 cleared |
+| Power II | 6 | $400, 460, 529, 608, 700, 805 | $3,502 | GPU can reach 2 + level; Farm slots up to level | Stage 1 cleared |
+| RAM | 8 | $300, 345, 397, 456, 525, 603, 694, 798 | $4,118 | Replay buffer 500 + 1,000 x level; card counting (bet table) from 3 | Blackjack table |
+| GPU | 8 | $350, 402, 463, 532, 612, 704, 810, 931 | $4,804 | 1 + level replay updates per hand | Blackjack table; level <= 2 + Power II |
+| Farm slots | 4 | $500, 575, 661, 760 | $2,496 | One more agent each (up to 6) | Power II >= level |
+| Bet size II | 6 | $450, 518, 595, 684, 787, 905 | $3,939 | Blackjack unit $3.00 + $0.25 x level ($4.50 at max) | Bet size maxed |
+| Retrain | 1 | $740 | $740 | Retrain button: wipe an agent's memory for its current game | Stage 1 cleared |
+| **Total** | | | **$19,999** | | |
+
+Tuned blackjack values (`app/blackjack.json`): 4 decks and 80% penetration (the best house edge allowed), stands on soft 17, 0.5 hands per slots spin, alpha 0.10 / decay 0.1 per visit / floor 0.002, Q start 1.0, replay batch 2, multipliers 1/2/4/8x, Bet size II step 25 cents.
+
+### Report 1: blackjack balance
+
+`python -m app.blackjack_balance --proposal` (2,000,000 hands per rule set, 20 seeds per level):
+
+```
+4 decks, reshuffle at 80%, dealer stands on soft 17, blackjack pays 1.5:1, double on the first two cards, no splits, no surrender, no insurance
+basic strategy, flat bet, 2,000,000 hands: player -0.915% of the amount bet (+-0.08%; per unit incl. doubles -0.835%)  target -0.8% to -0.3%: MISS
+Hi-Lo, spread 1/2/4/8x: player -0.009% of the amount wagered  target +0.3% to +1.5%: MISS
+edge by true count:   ≤-2: -2.88%  -1: -1.58%  0: -0.88%  1: -0.17%  2: +0.65%  3: +1.56%  ≥4: +1.14%
+share of hands:       ≤-2: 20.4%  -1: 11.5%  0: 37.9%  1: 10.9%  2: 6.9%  3: 4.3%  ≥4: 8.2%
+
+proposal: ... double on the first two cards or after a hit ...
+basic strategy, flat bet, 2,000,000 hands: player -0.672% of the amount bet  target -0.8% to -0.3%: PASS
+Hi-Lo, spread 1/2/4/8x: player +0.246% of the amount wagered  target +0.3% to +1.5%: MISS
+
+learning speed (epsilon floor 0.05, median over seeds; checkpoints every 2,000 hands up to 300,000)
+RAM GPU  replay  hands to 90% agreement     agreement at 10k / 20k / 50k / end   hands to >=4x at TC 3 and 4+
+  0   0     500    168,000 (19/20 seeds)   0.746 / 0.799 / 0.845 / 0.910       n/a (bet table needs RAM 3)
+  4   4   4,500    139,000 (20/20 seeds)   0.755 / 0.800 / 0.854 / 0.915       never (0/20 seeds)
+  8   8   8,500    143,000 (20/20 seeds)   0.772 / 0.810 / 0.853 / 0.907       never (0/20 seeds)
+
+bet table alone (play fixed at basic strategy, so only the bet table learns):
+RAM GPU  hands to >=4x at TC 3 and 4+
+  4   4    175,000 (19/20 seeds)
+```
+
+- **House edge: MISS under every allowed rule.** No setting in the allowed space (4-8 decks, 65-80%, S17/H17) reaches -0.8%. A 12-million-hand sweep found the best at 4 decks, 80%, S17: -0.92% flat and +0.14% with the counting spread (the 2M-hand run above reads -0.01%; the counting figure's standard error at 2M hands is about 0.15%). An exact infinite-deck calculation of these rules gives -1.09%, which confirms the engine: with no splits the player loses about 0.5% more than the textbook game, and nothing allowed wins that back. `tests/test_blackjack_balance.py` keeps this as a strict expected failure.
+- **Proposal: allow doubling after a hit** (`double_after_hit`, measured only): -0.67% flat, inside the target, and +0.25% to +0.38% counting (2M and 12M hands), at or just under +0.3%.
+- **Learning speed.** 90% agreement takes a median of 139,000-168,000 hands; RAM and GPU make no measurable difference (replay re-uses the same noisy outcomes, so it adds little information). Agreement is about 80% at 20,000 hands. The bet table never learns to bet up while the agent is still learning to play: its own play loses more than the count gains, so every bucket's estimate stays negative. With play fixed at basic strategy it bets 8x at counts 3 and 4+ after a median of 175,000 hands.
+
+### Report 2: Stage 2 pacing
+
+The bot plays Stage 1 exactly as before, then follows a fixed Stage 2 buying order, waiting for cash and the reserve. It presses Reset when broke, retrains a slots agent stuck on the wrong machine after 2,000 spins (once it owns Retrain), and puts each new agent on slots if a seat is free, otherwise blackjack. Stage 2 time is measured from the Stage 1 clear. `--search N` tries seven candidate orders:
+
+| Order (16 seeds, shipped settings) | Median (p10-p90), min |
+| --- | --- |
+| Farm last | 98.4 (91.7-105.7) |
+| **Retrain first, farm last (default)** | **100.0 (92.0-107.8)** |
+| Retrain first, table and farm last | 142.3 (129.6-154.2) |
+| Cheapest first | 143.2 (135.6-154.0) |
+| Retrain first, then cheapest | 145.4 (134.8-155.4) |
+| Blackjack early (table, Power II, farm) | 151.8 (141.4-158.9) |
+| Blackjack early with counting (table, farm, RAM 3) | 141.6 (129.2-151.2) |
+
+All orders reset in 100% of runs.
+
+"Farm last" and "retrain first, farm last" are within noise of each other; the default buys Retrain first because it also rescues stuck slots agents. Every fast order delays farm agents (the only thing that puts agents on blackjack) to the very end, because blackjack agents lose money while they learn.
+
+100 seeds, default order:
+
+```
+Stage 2 buying order (retrain first, farm last): retrain, blackjack, ram, ram, gpu, ram, power2, gpu, bet2, ram, power2, gpu, bet2, ram, power2, gpu, bet2, ram, power2, gpu, bet2, ram, power2, gpu, bet2, ram, power2, gpu, bet2, gpu, farm, farm, farm, farm
+100 seeds, 100 cleared Stage 2 within 4 hours of the Stage 1 clear
+time to clear Stage 2 (from the Stage 1 clear): median 100.0 min, p10 91.8, p90 108.9  (target: median 72-88, p10-p90 inside 60-105)
+runs that used Reset in Stage 2: 100%  (resets per run: median 21, mean 21.1, max 40)
+profit in Stage 2, median per run: slots $31,604, blackjack $-13,722; stuck slots agents retrained: 2
+blackjack agents 40 min into Stage 2: none playing yet
+
+step  upgrade        minute  income after ($/s, measured)
+   1  retrain 1         2.4    5.34
+   2  blackjack 1       3.7    5.20
+   3  ram 1             4.8    5.73
+   6  ram 3             8.2    5.15
+   7  power2 1          9.7    5.38
+   9  bet2 1           12.4    5.88
+  15  power2 3         21.7    5.69
+  21  bet2 4           33.5    5.30
+  24  gpu 6            40.2    5.10
+  27  power2 6         47.8    5.13
+  29  bet2 6           53.4    5.03
+  30  gpu 8            56.5    5.68
+  31  farm 1           57.9    1.41
+  32  farm 2           64.7   -0.12
+  33  farm 3           80.9   -0.37
+  34  farm 4          100.0     n/a
+```
+
+(Full 34-step table: `python -m app.pacing`.) Stage 1 is unchanged: median 39.9 minutes (33.9-48.4), Reset in 35% of runs.
+
+**Result: MISS.** Median 100.0 against 72-88, p90 108.9 against 105, and every run resets (target: at most half). Until the farm, income is the two slots agents at $3 bets, about $5.3/s. Each farm agent then plays blackjack while it learns, at a loss, and income drops to zero or below; the bot goes broke repeatedly and Reset is what carries it to the clear.
+
+Tunables tried (16 seeds, default order): hands per spin 0.5 with a 25-cent step ≈ 102 minutes (shipped); 0.5 with a 50-cent step 115; 1.0 with a 25-cent step 116. A faster or larger blackjack bet makes the learning losses bigger. Multipliers above 8x are never used, since the bet table never turns positive in time.
+
+**The brief's arithmetic, measured.** The brief estimated $5.35/s and about 62 minutes for $20,000. Measured slots income at the start of Stage 2 is $5.34/s, and the slots-only run clears in 64.5 minutes. The estimate holds for slots alone; blackjack only subtracts.
+
+**Agreement at 40 minutes into Stage 2.** With the default order no agent is playing blackjack at 40 minutes (target: median at least 80%). With the "blackjack early with counting" order, which puts agents on blackjack from minute 11, the median over 278 agents is 67.9% (p10 53.0%, p90 73.2%) after a median 3,450 hands, and that order takes 139.1 minutes. At 0.5 hands per spin an agent plays about 5,800 hands an hour, but it needs about 20,000 hands to reach 80%, so the target can't be met within the brief's fixed tick rate and spin rules.
+
+### Report 3: necessity check
+
+Same buying order, blackjack never played (extra agents wait):
+
+```
+time to clear Stage 2 (from the Stage 1 clear): median 64.5 min, p10 61.5, p90 67.9
+runs that used Reset in Stage 2: 2%
+slots only / normal median: 0.65x  (target: >= 1.5x, or no clear within 4 hours): MISS
+```
+
+Blackjack is not needed: never using it is 35 minutes faster. With two slots seats at $3 bets, slots alone earn the $20,000 in about an hour, and blackjack adds only losses while it learns. `tests/test_pacing.py` keeps the Stage 2 target and the necessity check as strict expected failures, and asserts the measured numbers (Stage 2 median 90-110, slots-only 60-70 at $5.0-5.7/s) so a change is noticed.
+
+### Proposals (measured only; nothing fixed was changed)
+
+Pacing with these flags (12 seeds, best order per row):
+
+| Change | Stage 2 median (p10-p90) | Reset | Slots-only | Verdict |
+| --- | --- | --- | --- | --- |
+| Shipped | 100.0 (91.8-108.9) | 100% | 64.5 | too slow, not needed |
+| 1 slots seat, learning agents | never clears | 100% | | blackjack can't carry it |
+| 1 slots seat + double after hit + 1.0 hands/spin | never clears | 100% | | |
+| ... + Bet size II $0.50 base, $1.00 step | never clears | 100% | | |
+| 1 slots seat + oracle* | 100.7 (95.4-107.4) | 100% | | |
+| **1 slots seat + oracle* + double after hit + 1.0 hands/spin** | **78.0 (68.1-85.9)** | 100% | 129.8 (1.66x) | **on target, blackjack needed** |
+| 2 slots seats + oracle* + double after hit + 1.0 hands/spin | 53.9-63.3 | 25-100% | 64.5 | too fast, not needed |
+
+\* Oracle (`--oracle`): blackjack agents play basic strategy and the reference spread from their first hand. It is the upper bound of what any learning method could reach.
+
+What breaks Stage 2 is the dollar cost and slowness of learning blackjack: about 20,000 hands to reach 80% and 175,000+ before the bet table bets up, while every hand is played for real money. The target is reachable only if all of these change:
+
+1. **Slots limited to 1 seat** (fixed value: needs your decision). With 2 seats slots alone clear in about an hour and blackjack is never needed; with 1 seat slots alone take 129.8 minutes (12 seeds), which passes the necessity check against the 78-minute proposal.
+2. **Double after a hit** (a rule outside the allowed set). It brings the house edge inside -0.8% to -0.3% and the counting edge to about +0.3%.
+3. **1.0 hands per slots spin** (allowed).
+4. **A much faster or cheaper learning mechanism**, for example one shared blackjack memory per player (all agents learn into one table), counterfactual updates (after a hand, update every action whose outcome is known from the cards dealt), or free practice hands at the table that cost nothing. The oracle bound shows that with learning this fast, the median is about 78 minutes. Even then every run resets, so Reset would also need a cost (see Phase 2).
+
+### Open after Phase 3
+
+- [ ] Decide on the proposals above (slots seats, double after a hit, a faster learning mechanism, Reset cost), then re-tune Stage 2.

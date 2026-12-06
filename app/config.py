@@ -5,6 +5,10 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .blackjack import Rules
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -73,12 +77,24 @@ class Economy:
     away_speed: float = 0.5           # away players' agents play at this fraction of full speed
     active_window_seconds: float = 120.0
     catchup_cap_seconds: float = 8 * 3600.0
+    # Stage 2 (Phase 3).
+    stage2_upgrades: tuple[Upgrade, ...] = ()
+    slots_seats: int = 2              # at most this many agents on slots at once
+    slots_max_bet_cents: int = 300    # a slots bet never exceeds the Stage 1 maximum
+    bet2_base_cents: int = 300        # blackjack bet unit = base + step * Bet size II level
+    bet2_step_cents: int = 25
+    gpu_cap_over_power2: int = 2      # GPU level <= this + Power II level
+    max_agents: int = 6
 
     def upgrade(self, name: str) -> Upgrade:
-        for u in self.upgrades:
+        for u in self.upgrades + self.stage2_upgrades:
             if u.name == name:
                 return u
         raise KeyError(name)
+
+    @property
+    def all_upgrades(self) -> tuple[Upgrade, ...]:
+        return self.upgrades + self.stage2_upgrades
 
     @property
     def tick_seconds(self) -> float:
@@ -100,6 +116,12 @@ class GameConfig:
     rolling_window: int = 500
     curve_every_spins: int = 100
     curve_max_points: int = 600
+    blackjack: "Rules | None" = None      # app/blackjack.json
+
+    @property
+    def bj(self) -> "Rules":
+        assert self.blackjack is not None, "GameConfig loaded without blackjack rules"
+        return self.blackjack
 
     @property
     def econ(self) -> Economy:
@@ -122,14 +144,20 @@ class GameConfig:
 HERE = Path(__file__).resolve().parent
 
 
+def _upgrades(items: list[dict]) -> tuple[Upgrade, ...]:
+    return tuple(Upgrade(u["name"], u["label"], int(u["max_level"]), int(u["base_cost"])) for u in items)
+
+
 def load_economy(path: Path = HERE / "economy.json") -> Economy:
     data = json.loads(path.read_text())
-    upgrades = tuple(Upgrade(u["name"], u["label"], int(u["max_level"]), int(u["base_cost"])) for u in data["upgrades"])
-    fields = {k: v for k, v in data.items() if k not in ("upgrades",) and not k.startswith("_")}
-    return Economy(upgrades=upgrades, **fields)
+    fields = {k: v for k, v in data.items() if k not in ("upgrades", "stage2_upgrades") and not k.startswith("_")}
+    return Economy(upgrades=_upgrades(data["upgrades"]), stage2_upgrades=_upgrades(data.get("stage2_upgrades", [])),
+                   **fields)
 
 
-def load_game_config(path: Path = HERE / "machines.json", economy_path: Path = HERE / "economy.json") -> GameConfig:
+def load_game_config(path: Path = HERE / "machines.json", economy_path: Path = HERE / "economy.json",
+                     blackjack_path: Path = HERE / "blackjack.json") -> GameConfig:
+    from .blackjack import load_rules
     data = json.loads(path.read_text())
     machines = tuple(Machine(int(m["id"]), float(m["win_chance"]), float(m["payout"])) for m in data["machines"])
     agent = data.get("agent", {})
@@ -143,6 +171,7 @@ def load_game_config(path: Path = HERE / "machines.json", economy_path: Path = H
         epsilon_start=float(agent.get("epsilon_start", defaults.epsilon_start)),
         epsilon_decay=float(agent.get("epsilon_decay", defaults.epsilon_decay)),
         epsilon_min=float(agent.get("epsilon_min", defaults.epsilon_min)),
+        blackjack=load_rules(blackjack_path),
     )
 
 

@@ -14,5 +14,20 @@
     {"name": "bet",          "label": "Bet size",           "max_level": 8, "base_cost": 60},
     {"name": "second_agent", "label": "Second agent",       "max_level": 1, "base_cost": 90},
     {"name": "exploration",  "label": "Exploration tuning", "max_level": 1, "base_cost": 50}
+  ],
+  "_stage2": "Stage 2 (Phase 3). Fixed: prices, growth, slots_seats, slots_max_bet_cents, the reserve rule. Tunable for pacing: bet2_step_cents (25-100). Blackjack settings are in blackjack.json.",
+  "slots_seats": 2,
+  "slots_max_bet_cents": 300,
+  "bet2_base_cents": 300,
+  "bet2_step_cents": 25,
+  "gpu_cap_over_power2": 2,
+  "stage2_upgrades": [
+    {"name": "blackjack", "label": "Blackjack table", "max_level": 1, "base_cost": 400},
+    {"name": "power2",    "label": "Power II",        "max_level": 6, "base_cost": 400},
+    {"name": "ram",       "label": "RAM",             "max_level": 8, "base_cost": 300},
+    {"name": "gpu",       "label": "GPU",             "max_level": 8, "base_cost": 350},
+    {"name": "farm",      "label": "Farm slots",      "max_level": 4, "base_cost": 500},
+    {"name": "bet2",      "label": "Bet size II",     "max_level": 6, "base_cost": 450},
+    {"name": "retrain",   "label": "Retrain",         "max_level": 1, "base_cost": 740}
   ]
 }

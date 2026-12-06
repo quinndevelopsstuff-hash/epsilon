@@ -193,7 +193,8 @@ def test_clearing_stage_1(app, client):
     assert state["stage1"] == {"cleared": True, "seconds": 2468.4}
     assert all(not r["can_buy"] and r["reason"] == "maxed" for r in state["shop"])
     html = client.get("/").get_data(as_text=True)
-    assert "Stage 2 coming soon" in html
+    assert "Stage 2 is open" in html
+    assert state["shop2"] and state["shop2"][0]["name"] == "blackjack" and state["shop2"][0]["can_buy"]
 
 
 def test_two_purchases_at_once_cannot_spend_the_same_cash(app, client, monkeypatch):

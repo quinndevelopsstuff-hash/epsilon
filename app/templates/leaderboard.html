@@ -6,9 +6,11 @@
   <nav class="tabs" aria-label="Leaderboard tabs">
     <a href="{{ url_for('main.leaderboard', tab='profit') }}" {% if tab == 'profit' %}aria-current="page"{% endif %}>Lifetime profit</a>
     <a href="{{ url_for('main.leaderboard', tab='stage1') }}" {% if tab == 'stage1' %}aria-current="page"{% endif %}>Stage 1 time</a>
+    <a href="{{ url_for('main.leaderboard', tab='stage2') }}" {% if tab == 'stage2' %}aria-current="page"{% endif %}>Stage 2 time</a>
   </nav>
-  {% if tab == 'stage1' %}
-  <p class="muted">Fastest to max every Stage 1 upgrade, in play time (time spent online, not wall-clock time).</p>
+  {% if tab in ('stage1', 'stage2') %}
+  {% set n = 1 if tab == 'stage1' else 2 %}
+  <p class="muted">Fastest to max every Stage {{ n }} upgrade, in total play time{% if n == 2 %} since the start{% endif %} (time spent online, not wall-clock time).</p>
   <div class="table-wrap">
   <table class="board">
     <thead><tr><th>#</th><th>Player</th><th class="num">Time</th></tr></thead>
@@ -17,10 +19,10 @@
       <tr {% if g.user and r.username == g.user.username %}class="me"{% endif %}>
         <td>{{ loop.index }}</td>
         <td>{{ r.username }}</td>
-        <td class="num">{{ r.stage1_seconds | mmss }}</td>
+        <td class="num">{{ r.seconds | mmss }}</td>
       </tr>
     {% else %}
-      <tr><td colspan="3" class="muted">Nobody has cleared Stage 1 yet.</td></tr>
+      <tr><td colspan="3" class="muted">Nobody has cleared Stage {{ n }} yet.</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -29,7 +31,7 @@
   <p class="muted">Ranked by lifetime profit.</p>
   <div class="table-wrap">
   <table class="board">
-    <thead><tr><th>#</th><th>Player</th><th class="num">Lifetime profit</th><th class="num">Bankroll</th><th class="num">Spins</th><th class="num">Resets</th></tr></thead>
+    <thead><tr><th>#</th><th>Player</th><th class="num">Lifetime profit</th><th class="num">Bankroll</th><th class="num">Spins</th><th class="num">Hands</th><th class="num">Resets</th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr {% if g.user and r.username == g.user.username %}class="me"{% endif %}>
@@ -39,10 +41,11 @@
           {{ '-' if r.lifetime_profit_cents < 0 else '' }}${{ '{:,.2f}'.format((r.lifetime_profit_cents | abs) / 100) }}</td>
         <td class="num">${{ '{:,.2f}'.format(r.bankroll_cents / 100) }}</td>
         <td class="num">{{ '{:,}'.format(r.spins) }}</td>
+        <td class="num">{{ '{:,}'.format(r.hands) }}</td>
         <td class="num">{{ r.resets }}</td>
       </tr>
     {% else %}
-      <tr><td colspan="6" class="muted">No players yet.</td></tr>
+      <tr><td colspan="7" class="muted">No players yet.</td></tr>
     {% endfor %}
     </tbody>
   </table>

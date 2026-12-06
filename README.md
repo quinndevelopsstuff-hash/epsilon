@@ -89,22 +89,50 @@ Upgrades are bought from the bankroll, so buying one leaves less for the agents 
 | Second agent | 1 | $90 | A second agent plays in parallel and learns on its own | Power 3 |
 | Exploration tuning | 1 | $50 | A slider for the exploration floor (0.01 to 0.30) | |
 
-Everything costs $2,000 in total. A purchase is refused if it would leave less than 50 bets in the bankroll (the reserve rule: $50 at a $1 bet, $150 at $3), and each disabled Buy button says why. So with a fresh $100 you can only spend $50 at first, which makes it much less likely that a still-learning agent goes broke. **Stage 1 is cleared** when every upgrade is maxed; the game page shows your time and "Stage 2 coming soon".
+Everything costs $2,000 in total. A purchase is refused if it would leave less than 50 bets in the bankroll (the reserve rule: $50 at a $1 bet, $150 at $3), and each disabled Buy button says why. So with a fresh $100 you can only spend $50 at first, which makes it much less likely that a still-learning agent goes broke. **Stage 1 is cleared** when every upgrade is maxed; the game page shows your time and the Stage 2 shop opens.
+
+### Blackjack
+
+Bought with the **Blackjack table** in Stage 2. Each agent card then has a **Slots / Blackjack** switch. Every agent keeps a separate learned memory for each game, so switching back and forth loses nothing.
+
+- **Rules** (`app/blackjack.json`): 4 decks, reshuffled after 80% of the shoe is dealt, dealer stands on soft 17 and peeks for blackjack, blackjack pays 3:2, double on your first two cards, no splits, no surrender, no insurance.
+- **How it learns to play:** Q-learning over player total, dealer upcard and soft/hard, with hit, stand and double. It explores with the same epsilon schedule and floor slider as slots. After every hand it also replays a few random past moves from its memory: RAM sets the memory size (500 + 1,000 per level), and GPU sets the replays per hand (1 + level).
+- **Card counting** (RAM 3+): the agent keeps the Hi-Lo count, and learns per true count how much to bet: 1×, 2×, 4× or 8× the bet unit. Counting has no consequences yet.
+- **The card** shows how close its play is to basic strategy, as a percentage. It also shows a grid of its hit/stand/double choices, an optional basic-strategy chart for comparison, and from RAM 3 the bet table and the live count.
+- **Slots limits from Stage 2:** at most **2 agents on slots** ("Slots are full" otherwise), and a slots bet never goes over $3. Bet size II raises only the blackjack bet unit.
+- Blackjack plays 0.5 hands per slots spin. A fresh blackjack agent loses money for a long time: it needs tens of thousands of hands to play well. See the Phase 3 appendix of the design doc.
+
+### Upgrade shop (Stage 2)
+
+Opens when Stage 1 is cleared. Same pricing and reserve rule, but the reserve is 50 blackjack bet units.
+
+| Upgrade | Levels | Costs | Effect | Needs |
+| --- | --- | --- | --- | --- |
+| Blackjack table | 1 | $400 | Agents can play blackjack | Stage 1 cleared |
+| Power II | 6 | $400 → $805 | Raises the GPU and Farm caps | Stage 1 cleared |
+| RAM | 8 | $300 → $798 | Replay memory 500 + 1,000 × level; level 3 unlocks counting and the bet table | Blackjack table |
+| GPU | 8 | $350 → $931 | Replays per hand = 1 + level | Blackjack table; GPU ≤ 2 + Power II |
+| Farm slots | 4 | $500 → $760 | One more agent per level (up to 6). New agents start on slots if a seat is free, otherwise on blackjack, or wait for the table | Power II ≥ the level |
+| Bet size II | 6 | $450 → $905 | Blackjack unit $3.00 + $0.25 × level | Bet size maxed |
+| Retrain | 1 | $740 | A free button per agent and game: wipes what it learned at that game and resets epsilon | Stage 1 cleared |
+
+Stage 2 costs $19,999 in total. **Stage 2 is cleared** when everything is maxed; the page then shows "Stage 3 coming soon".
 
 ### Active and away play
 
 - You count as **active** while the server has seen a request from you in the last 2 minutes (an open game page polls every second). Active players' agents play at full speed, and the time counts as **play time**.
 - When you're **away**, your agents keep playing at half speed, with real spins, so they keep learning.
 - If the **server was down**, on start each player gets up to 8 hours of that downtime credited as away play, at expected value (agents don't learn from it, and cash never goes below zero).
-- Next time you open the game page, a **welcome back** panel shows how long you were away, how many spins ran and what you made or lost.
+- Next time you open the game page, a **welcome back** panel shows how long you were away, how many spins and hands ran and what you made or lost.
+- Blackjack memories are kept in memory between ticks and saved to the database every 10 ticks and on shutdown, to spare the SD card. A crash can lose up to about 9 seconds of blackjack learning. The replay memory and the shoe aren't saved; after a restart, they start fresh.
 
 ### Leaderboard
 
-Two tabs: **Lifetime profit**, and **Stage 1 time**: the fastest players to clear Stage 1, measured in play time, not wall-clock time.
+Three tabs: **Lifetime profit**; **Stage 1 time**, the fastest players to clear Stage 1; and **Stage 2 time**, total play time at the moment Stage 2 was cleared, for players who cleared it. Times are play time, not wall-clock time.
 
-### Upgrading from Phase 1
+### Upgrading from Phase 1 or 2
 
-Pull the new code and re-run setup (or just restart the server). The database is migrated in place on start, and a backup of the old one is kept as `data/epsilon.db.v1.bak`. Accounts keep their cash, agent, learning curve and leaderboard standing.
+Pull the new code and re-run setup (or just restart the server). The database is migrated in place on start (now schema v3). A backup of the old one is kept as `data/epsilon.db.v1.bak` or `data/epsilon.db.v2.bak`. Accounts keep their cash, upgrades, agents, learning curves and leaderboard standing, and existing agents stay on slots.
 
 ```bash
 git pull && ./setup.sh
@@ -115,10 +143,12 @@ git pull && ./setup.sh
 ```bash
 .venv/bin/pytest
 .venv/bin/python -m app.balance     # balance report: 100 seeds x 5,000 spins
-.venv/bin/python -m app.pacing      # pacing bot: time to clear Stage 1 over 100 seeds
+.venv/bin/python -m app.pacing      # pacing bot: Stage 1 then Stage 2 over 100 seeds, plus the slots-only check
+.venv/bin/python -m app.pacing --search 20   # compare the candidate Stage 2 buying orders
+.venv/bin/python -m app.blackjack_balance    # house edge, counting edge, learning speed by RAM/GPU
 ```
 
-If you change `app/machines.json`, run the balance report; if you change `app/economy.json`, run the pacing bot. Both have tests with the targets, and the before/after numbers are in the appendices of [`docs/DESIGN.md`](docs/DESIGN.md).
+If you change `app/machines.json`, run the balance report; if you change `app/economy.json` or `app/blackjack.json`, run the pacing bot and the blackjack balance tool. The pacing bot can also measure proposals without editing any file: `--slots-seats`, `--hands-per-spin`, `--bet2-base`, `--bet2-step`, `--double-after-hit`, `--multipliers`, and `--oracle` (blackjack played perfectly from the start, as an upper bound). Both have tests with the targets, and the before/after numbers are in the appendices of [`docs/DESIGN.md`](docs/DESIGN.md).
 
 Layout:
 
@@ -132,11 +162,14 @@ app/
   machines.json         hidden machine odds, epsilon schedule
   db.py                 SQLite schema and migrations
   agents.py             Agent interface + EpsilonGreedyAgent
-  game.py               spins, tick loop, away play, catch-up, reset
+  blackjack.py          shoe, hand rules, basic-strategy reference, Q-learning agent
+  blackjack.json        blackjack rules and learning settings
+  blackjack_balance.py  edges and learning speed
+  game.py               spins and hands, seats, tick loop, away play, catch-up, reset, Retrain
   balance.py            balance report across seeds
   shop.py               upgrade prices, rules and purchases
-  pacing.py             pacing bot for Stage 1
-  economy.json          tick rate, spins, bets and upgrades
+  pacing.py             pacing bot for Stage 1 and Stage 2
+  economy.json          tick rate, spins, bets, upgrades (Stage 1 and 2), slots limits
   auth.py               signup / login / logout
   security.py           CSRF, rate limiting, proxy handling, headers
   routes.py             pages and /api

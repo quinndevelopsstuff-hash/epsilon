@@ -4,39 +4,74 @@ from __future__ import annotations
 from flask import Blueprint, current_app, g, render_template, request
 
 from .auth import login_required
-from .game import load_players, reset_bankroll, rolling_return, take_welcome_back
-from .shop import (PurchaseError, agent_count, bet_cents, buy, effective_floor, exploration_unlocked, set_explore_floor,
-                   shop_rows, spins_per_tick, stage1_cleared)
+from .blackjack import BUCKET_LABELS, BlackjackAgent, basic_grid
+from .game import (AgentSlot, SeatError, assign_game, game_lock, load_players, load_seats, reset_bankroll, retrain,
+                   rolling_return, take_welcome_back)
+from .shop import (GAMES, PurchaseError, agent_count, bet_cents, bj_unit_cents, blackjack_unlocked, buy, check_assign,
+                   counting_unlocked, effective_floor, exploration_unlocked, retrain_unlocked, set_explore_floor,
+                   shop_rows, spins_per_tick, stage1_cleared, stage2_cleared)
 
 bp = Blueprint("main", __name__)
+
+
+def _blackjack_view(cfg, a: BlackjackAgent, levels: dict) -> dict:
+    view = {"agreement": a.agreement(), "grid": a.greedy_grid(), "hands": a.hands, "counting": False}
+    if counting_unlocked(cfg, levels):
+        view["counting"] = True
+        view["bet_table"] = [
+            {"bucket": label, "multiplier": a.greedy_multiplier(i), "estimate": round(a.bet_estimate(i), 4),
+             "hands": a.bet_counts[i]}
+            for i, label in enumerate(BUCKET_LABELS)
+        ]
+        shoe = a.shoe
+        view["count"] = None if shoe is None else {"running": shoe.running, "true": shoe.true_count,
+                                                   "decks_left": round(shoe.decks_remaining, 1)}
+    return view
+
+
+def _seat_view(cfg, slot_no: int, game: str, memory: AgentSlot | None, curves: dict, levels: dict,
+               seats: dict[int, str]) -> dict:
+    view: dict = {"slot": slot_no, "name": f"Agent {slot_no + 1}", "game": game, "options": {}}
+    for option in GAMES:
+        check = check_assign(cfg.econ, levels, seats, slot_no, option)
+        view["options"][option] = {"ok": check.ok, "reason": check.reason, "message": check.message}
+    if memory is None:
+        view["waiting"] = "Waiting for the Blackjack table: the slots are full."
+        return view
+    a = memory.agent
+    view.update({
+        "epsilon": a.epsilon,
+        "spins": memory.spins,
+        "rolling_return": rolling_return(memory.recent),
+        "curve": curves.get(memory.id, []),
+    })
+    if game == "blackjack":
+        view["blackjack"] = _blackjack_view(cfg, a, levels)  # type: ignore[arg-type]
+    else:
+        view["machines"] = [
+            {"id": m.id, "estimate": float(a.values[j]), "pulls": int(a.counts[j])}  # type: ignore[attr-defined]
+            for j, m in enumerate(cfg.machines)
+        ]
+    return view
 
 
 def player_state(player_id: int, welcome: dict | None = None) -> dict:
     cfg = current_app.config["GAME"]
     econ = cfg.econ
-    row, p = load_players(g.db, cfg, player_id=player_id)[0]
+    with game_lock:  # blackjack memories are shared with the tick thread
+        row, p = load_players(g.db, cfg, player_id=player_id, cache=current_app.extensions.get("bj_cache"))[0]
+        seats = load_seats(g.db, player_id)
+        curves: dict[int, list] = {}
+        for r in g.db.execute(
+            "SELECT agent_id, spins, rolling_return FROM curve_points WHERE player_id = ? ORDER BY spins", (player_id,)
+        ):
+            curves.setdefault(r["agent_id"], []).append([r["spins"], round(r["rolling_return"], 4)])
+        by_seat = {m.seat: m for m in p.agents}
+        agents = [_seat_view(cfg, slot_no, game, by_seat.get(slot_no), curves, p.levels, seats)
+                  for slot_no, game in seats.items()]
     bet = bet_cents(econ, p.levels)
-    curves: dict[int, list] = {}
-    for r in g.db.execute(
-        "SELECT agent_id, spins, rolling_return FROM curve_points WHERE player_id = ? ORDER BY spins", (player_id,)
-    ):
-        curves.setdefault(r["agent_id"], []).append([r["spins"], round(r["rolling_return"], 4)])
-    agents = []
-    for i, slot in enumerate(p.agents):
-        a = slot.agent
-        agents.append({
-            "slot": i,
-            "name": f"Agent {i + 1}",
-            "epsilon": a.epsilon,
-            "spins": slot.spins,
-            "machines": [
-                {"id": m.id, "estimate": float(a.values[j]), "pulls": int(a.counts[j])}
-                for j, m in enumerate(cfg.machines)
-            ],
-            "rolling_return": rolling_return(slot.recent),
-            "curve": curves.get(slot.id, []),
-        })
     cleared = stage1_cleared(econ, p.levels)
+    on = {gm: sum(1 for x in seats.values() if x == gm) for gm in ("slots", "blackjack")}
     return {
         "username": row["username"],
         "bankroll": row["bankroll_cents"] / 100,
@@ -46,10 +81,20 @@ def player_state(player_id: int, welcome: dict | None = None) -> dict:
         "active_seconds": row["active_seconds"],
         "active": row["bankroll_cents"] >= bet,
         "bet": bet / 100,
-        "spins_per_second": spins_per_tick(econ, p.levels) * econ.ticks_per_second * agent_count(p.levels),
+        "spins_per_second": spins_per_tick(econ, p.levels) * econ.ticks_per_second * on["slots"],
+        "hands_per_second": spins_per_tick(econ, p.levels) * econ.ticks_per_second * cfg.bj.hands_per_spin
+                            * on["blackjack"],
+        "hands": row["hands"],
+        "unit": bj_unit_cents(econ, p.levels) / 100,
+        "slots_seats": econ.slots_seats,
         "rolling_window": cfg.rolling_window,
         "agents": agents,
+        "agent_count": agent_count(p.levels),
         "shop": shop_rows(econ, p.levels, row["bankroll_cents"]),
+        "shop2": shop_rows(econ, p.levels, row["bankroll_cents"], stage=2) if cleared else [],
+        "blackjack_owned": blackjack_unlocked(p.levels),
+        "retrain_owned": retrain_unlocked(p.levels),
+        "basic_grid": basic_grid(cfg.bj.dealer_hits_soft17) if blackjack_unlocked(p.levels) else None,
         "explore": {
             "unlocked": exploration_unlocked(p.levels),
             "floor": effective_floor(cfg, p.levels, p.explore_floor),
@@ -57,6 +102,7 @@ def player_state(player_id: int, welcome: dict | None = None) -> dict:
             "max": econ.explore_floor_max,
         },
         "stage1": {"cleared": cleared, "seconds": row["stage1_seconds"]},
+        "stage2": {"cleared": stage2_cleared(econ, p.levels), "seconds": row["stage2_seconds"]},
         "welcome": welcome,
     }
 
@@ -64,9 +110,10 @@ def player_state(player_id: int, welcome: dict | None = None) -> dict:
 @bp.route("/")
 @login_required
 def index():
-    row = g.db.execute("SELECT stage1_seconds FROM players WHERE id = ?", (g.user["id"],)).fetchone()
+    row = g.db.execute("SELECT stage1_seconds, stage2_seconds FROM players WHERE id = ?", (g.user["id"],)).fetchone()
     return render_template("index.html", stage1={"cleared": row["stage1_seconds"] is not None,
                                                   "seconds": row["stage1_seconds"]},
+                           stage2={"cleared": row["stage2_seconds"] is not None, "seconds": row["stage2_seconds"]},
                            reserve_bets=current_app.config["GAME"].econ.reserve_bets)
 
 
@@ -95,12 +142,46 @@ def _json_body() -> dict:
 def api_buy():
     name = _json_body().get("upgrade")
     cfg = current_app.config["GAME"]
-    if not isinstance(name, str) or name not in {u.name for u in cfg.econ.upgrades}:
+    if not isinstance(name, str) or name not in {u.name for u in cfg.econ.all_upgrades}:
         return {"error": "Unknown upgrade.", "reason": "unknown"}, 400
     try:
         buy(g.db, g.user["id"], name, cfg)
     except PurchaseError as e:
         return {"error": e.check.message, "reason": e.check.reason}, 409
+    return player_state(g.user["id"])
+
+
+def _seat_body() -> tuple[int, str] | None:
+    body = _json_body()
+    slot, game = body.get("slot"), body.get("game")
+    if isinstance(slot, bool) or not isinstance(slot, int) or not isinstance(game, str):
+        return None
+    return slot, game
+
+
+@bp.route("/api/assign", methods=["POST"])
+@login_required
+def api_assign():
+    parsed = _seat_body()
+    if parsed is None:
+        return {"error": "slot must be a number and game a string.", "reason": "unknown"}, 400
+    try:
+        assign_game(g.db, g.user["id"], *parsed, current_app.config["GAME"])
+    except SeatError as e:
+        return {"error": e.check.message, "reason": e.check.reason}, 400 if e.check.reason == "unknown" else 409
+    return player_state(g.user["id"])
+
+
+@bp.route("/api/retrain", methods=["POST"])
+@login_required
+def api_retrain():
+    parsed = _seat_body()
+    if parsed is None:
+        return {"error": "slot must be a number and game a string.", "reason": "unknown"}, 400
+    try:
+        retrain(g.db, g.user["id"], *parsed, current_app.config["GAME"], current_app.extensions.get("bj_cache"))
+    except SeatError as e:
+        return {"error": e.check.message, "reason": e.check.reason}, 400 if e.check.reason == "unknown" else 409
     return player_state(g.user["id"])
 
 
@@ -123,15 +204,16 @@ def api_explore():
 @login_required
 def leaderboard():
     tab = request.args.get("tab", "profit")
-    if tab == "stage1":
+    if tab in ("stage1", "stage2"):
+        column = f"{tab}_seconds"  # one of two fixed column names, never user text
         rows = g.db.execute(
-            """SELECT username, stage1_seconds FROM players WHERE stage1_seconds IS NOT NULL
-               ORDER BY stage1_seconds ASC, username_lower ASC"""
+            f"""SELECT username, {column} AS seconds FROM players WHERE {column} IS NOT NULL
+                ORDER BY {column} ASC, username_lower ASC"""
         ).fetchall()
     else:
         tab = "profit"
         rows = g.db.execute(
-            """SELECT username, lifetime_profit_cents, bankroll_cents, spins, resets FROM players
+            """SELECT username, lifetime_profit_cents, bankroll_cents, spins, hands, resets FROM players
                ORDER BY lifetime_profit_cents DESC, spins DESC, username_lower ASC"""
         ).fetchall()
     return render_template("leaderboard.html", rows=rows, tab=tab)
